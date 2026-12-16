@@ -37,19 +37,24 @@ def ax_switch_count(data, base, inst):
 
     For use in an indirect hook on known compiler output. The guard compares
     AX to the inclusive maximum and branches to the default case with JA
-    or an inverted short JBE over a near JMP. SHL AX,1 and XCHG AX,BX
-    then form the table index. Do not look behind the start of CS.
+    or an inverted short JBE over a near JMP. Double AX with SHL or ADD
+    before XCHG AX,BX. Do not look behind the start of CS.
     """
     op = inst.op1
     if (inst.mnemonic != 'jmp' or inst.op32 or inst.addr32 or
             op.type != OpType.MEM or op.seg != 'cs' or op.base != 'bx' or op.index):
         return None
     at = inst.offset - base * 16
-    guard = re.search(rb'\x3d(..)(?:\x77(.)|\x76\x03\xe9(..))\xd1\xe0\x93\Z',
-                      data[at - min(inst.address, 11):at], re.DOTALL)
+    window = data[at - min(inst.address, 13):at]
+    guard = re.search(rb'\x3d(..)(?:\x77(.)|\x76\x03\xe9(..))'
+                      rb'(\xd1\xe0|\x03\xc0|\x01\xc0|\x03\xc2)\x93\Z',
+                      window, re.DOTALL)
     if not guard:
         return None
-    # The default branch must bypass SHL, XCHG and the indexed jump.
+    # ADD AX,DX only doubles AX if MOV AX,DX directly precedes the guard.
+    if guard[4] == b'\x03\xc2' and not window[:guard.start()].endswith(b'\x8b\xc2'):
+        return None
+    # The default branch must bypass the scale, XCHG and the indexed jump.
     skip = int.from_bytes(guard[2] or guard[3], 'little', signed=True)
     if 0 <= skip < 3 + inst.length:
         return None
@@ -57,6 +62,17 @@ def ax_switch_count(data, base, inst):
     if (op.disp & 0xFFFF) + count * 2 > 0x10000:
         raise ValueError('AX switch table wraps around code segment')
     return count
+
+
+def writable_disp16(inst):
+    """Mark a direct memory operand whose trailing disp16 is written at runtime."""
+    ops = [op for op in (inst.op1, inst.op2, inst.op3) if op is not None]
+    mem = [op for op in ops if op.type in (OpType.MEM, OpType.MOFFS)]
+    if (inst.addr32 or len(mem) != 1 or mem[0].base or mem[0].index or
+            any(op.type in (OpType.IMM8, OpType.IMM16, OpType.IMM32) for op in ops) or
+            inst.length < 3 or int.from_bytes(inst.raw[-2:], 'little') != mem[0].disp):
+        raise ValueError(f'expected trailing absolute disp16 at {inst.address:04x}')
+    mem[0].disp_ip = inst.address + inst.length - 2
 
 
 def writable_far(inst):

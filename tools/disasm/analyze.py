@@ -66,6 +66,25 @@ def mz_far_pointers(exe, image, start, end):
             yield seg, off
 
 
+def mz_pushed_far_pointers(exe, image, callees):
+    """Find PUSH segment / PUSH offset / CALL FAR to known pointer consumers.
+
+    Only the first PUSH must have a relocated operand. Match the complete
+    loaded CS:IP of the callee, since unrelated calls also pass data pointers.
+    """
+    mz = Analyzer(exe)
+    if len(image) != mz.img_size - mz.hdr_size:
+        raise ValueError('invalid MZ image size')
+    targets = frozenset(callees)
+    for at in mz.relocation_sites():
+        if at < 1 or at + 10 > len(image):
+            continue
+        if image[at - 1] == image[at + 2] == 0x68 and image[at + 5] == 0x9A:
+            seg, off, ip, cs = struct.unpack_from('<HxHxHH', image, at)
+            if (cs, ip) in targets:
+                yield seg, off
+
+
 @dataclass
 class Function:
     """A detected function in the binary."""

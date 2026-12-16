@@ -6,7 +6,7 @@ the dispatcher. The caller owns dispatch, interrupt handling and image layout.
 # Copyright (c) 2026 DOS Ports contributors. MIT license, see LICENSE.
 
 from blocks16 import RETURNS, TRANSFERS, LOOPS, conditional
-from decode16 import OpType
+from decode16 import Decoder, OpType
 import lift16
 
 
@@ -99,6 +99,38 @@ def _ordinary(lift, inst):
         cx = 'cpu->ecx' if inst.addr32 else 'cpu->cx'
         body = f'while({cx}){{--{cx};\n' + body + '\n' + stop + '}'
     return body
+
+
+def opcode_variants(ip, encodings, *, invalid):
+    """Return a discover replacement for a mutable one- or two-byte code slot.
+
+    Decode every allowed byte sequence now. At runtime select the lifted
+    straight-line code with one CS read. The host supplies invalid(CPU *)
+    for unexpected bytes. Only the slot start may be a branch target.
+    """
+    choices = tuple(dict.fromkeys(bytes(raw) for raw in encodings))
+    if not choices or len(choices[0]) not in (1, 2):
+        raise ValueError('expected one- or two-byte opcode variants')
+    width = len(choices[0])
+    if not 0 <= ip <= 0x10000 - width:
+        raise ValueError('opcode slot outside code segment')
+    lines = [f'switch (mem_read{width * 8}(cpu, cpu->cs, 0x{ip:X})) {{']
+    lift = lift16.Lifter()
+    for raw in choices:
+        if len(raw) != width:
+            raise ValueError('opcode variants must have the same length')
+        decoder = Decoder(raw)
+        lines.append(f'case 0x{int.from_bytes(raw, "little"):X}: {{')
+        while decoder.pos < width:
+            inst = decoder.decode_one()
+            if (not inst or inst.mnemonic in ('db', '?', 'hlt', 'int', 'into') or
+                    inst.mnemonic in RETURNS + TRANSFERS or conditional(inst.mnemonic)):
+                raise ValueError(f'expected straight-line code at {ip:04x}: {raw.hex()}')
+            inst.address += ip  # DIV faults report the actual guest IP.
+            lines.append(_ordinary(lift, inst))
+        lines.append(f'cpu->ip={(ip + width) & 0xFFFF}; break; }}')
+    lines.append(f'default: cpu->ip={ip}; {invalid}(cpu); }}')
+    return width, '\n'.join(lines)
 
 
 def lift_blocks(code, heads, *, interrupt):

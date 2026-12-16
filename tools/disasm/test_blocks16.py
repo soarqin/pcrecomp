@@ -40,13 +40,19 @@ class Blocks(unittest.TestCase):
         self.assertNotIn((0x101, 13), code)
 
     def test_switch_guard(self):
-        def count(guard, jump='2effa7 0002', start=0):
-            data = bytes.fromhex(guard + ' d1e0 93 ' + jump)
+        def count(guard, jump='2effa7 0002', start=0, scale='d1e0'):
+            data = bytes.fromhex(guard + ' ' + scale + ' 93 ' + jump)
             decoder = Decoder(data[start:], base_offset=0x1000 + start)
             decoder.pos = len(bytes.fromhex(guard)) + 3 - start
             return ax_switch_count(data, 0x100, decoder.decode_one())
 
         self.assertEqual(count('3d 0a01 76 03 e9 0004'), 267)
+        for add in ('03c0', '01c0'):
+            self.assertEqual(count('3d 0900 77 20', scale=add), 10)
+        self.assertEqual(count('8bc2 3d 0600 76 03 e9 2000', scale='03c2'), 7)
+        self.assertIsNone(count('8bc2 48 3d 0600 77 20', scale='03c2'))
+        self.assertIsNone(count('8bc2 3d 0600 77 20', start=2, scale='03c2'))
+        self.assertIsNone(count('3d 0600 77 07', scale='03c0'))
         self.assertIsNone(count('3d 0100 76 02 e9 0004'))
         self.assertIsNone(count('3d 0100 77 00'))
         self.assertIsNone(count('3d 0100 76 03 e9 0300'))

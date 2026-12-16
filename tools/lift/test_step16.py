@@ -7,8 +7,8 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'disasm'))
 
-from blocks16 import discover, stack_interrupt, writable_far
-from step16 import lift_blocks
+from blocks16 import discover, stack_interrupt, writable_disp16, writable_far
+from step16 import lift_blocks, opcode_variants
 
 
 def lift(hex_bytes, **kwargs):
@@ -41,6 +41,54 @@ class Step(unittest.TestCase):
         self.assertIn('mem_read32(cpu,cpu->cs,0x7)', jump)
         self.assertIn('cpu->ip=(uint16_t)target;cpu->cs=target>>16;', jump)
         self.assertNotIn('push16', jump)
+
+    def test_writable_disp16(self):
+        def replace(cs, inst):
+            if inst.address == 1:
+                writable_disp16(inst)
+
+        body = lift('90 ff06 0000 c3', replace=replace)[0x100, 0]
+        slot = 'mem_read16(cpu, cpu->cs, 0x3)'
+        self.assertIn(f'mem_read16(cpu, cpu->ds, {slot})', body)
+        self.assertIn(f'mem_write16(cpu, cpu->ds, {slot}', body)
+        self.assertIn('cf(cpu)', body)
+        call = lift('90 2eff16 3412 c3', replace=replace)[0x100, 0]
+        self.assertEqual(call.splitlines()[-1], 'cpu->ip=mem_read16(cpu, cpu->cs, '
+                                                'mem_read16(cpu, cpu->cs, 0x4));push16(cpu,6);')
+        body = lift('90 26a1 3412 c3', replace=replace)[0x100, 0]
+        self.assertIn('mem_read16(cpu, cpu->es, mem_read16(cpu, cpu->cs, 0x3))', body)
+        self.assertNotIn('cpu->cs', lift('90 ff06 0000 c3')[0x100, 0])
+        for ins in ('ff87 0000', '67 a1 34120000', 'c706 0000 0000'):
+            with self.assertRaisesRegex(ValueError, 'disp16'):
+                lift('90 ' + ins + ' c3', replace=replace)
+
+    def test_opcode_variants(self):
+        def replace(cs, inst):
+            if inst.address == 1:
+                return opcode_variants(1, [b'\x90\x90', b'\xfe\xc2', b'\xfe\xca'],
+                                       invalid='unknown')
+
+        blocks = lift('90 9090 c3', replace=replace)
+        self.assertEqual(set(blocks), {(0x100, 0), (0x100, 3)})
+        body = blocks[0x100, 0]
+        self.assertIn('switch (mem_read16(cpu, cpu->cs, 0x1))', body)
+        self.assertIn('case 0x9090:', body)
+        self.assertIn('flags_add8(cpu, cpu->dl, 1)', body)
+        self.assertIn('flags_sub8(cpu, cpu->dl, 1)', body)
+        self.assertIn('cpu->ip=1; unknown(cpu);', body)
+        self.assertEqual(body.count('cpu->ip=3;'), 3)
+        size, body = opcode_variants(0xffff, [b'\x40', b'\x48'], invalid='unknown')
+        self.assertEqual(size, 1)
+        self.assertIn('mem_read8', body)
+        self.assertIn('cpu->ip=0;', body)
+        _, div = opcode_variants(0x123, [b'\xf6\xf3'], invalid='unknown')
+        self.assertIn('cpu->ip = 0x0123;', div)
+        with self.assertRaisesRegex(ValueError, 'outside'):
+            opcode_variants(0xffff, [b'\x90\x90'], invalid='unknown')
+        for choices in ([], [b''], [b'\x90', b'\x90\x90'], [b'\x90\xc3'],
+                        [b'\xcd\x21'], [b'\x75\xfe'], [b'\x66'], [b'\x90' * 3]):
+            with self.assertRaises(ValueError):
+                opcode_variants(0, choices, invalid='unknown')
 
     def test_stack_interrupt(self):
         for offset, expr in [(-12, 'cpu->bp - 0xC'), (6, 'cpu->bp + 0x6')]:

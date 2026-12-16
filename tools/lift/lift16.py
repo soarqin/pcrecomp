@@ -85,6 +85,9 @@ def _mem_addr(op: Operand) -> tuple:
     else:
         seg = 'cpu->ds'
 
+    if op.disp_ip is not None:
+        return seg, f'mem_read16(cpu, {_cseg()}, 0x{op.disp_ip:X})'
+
     parts = []
     if op.base:
         parts.append(f'cpu->{op.base}')

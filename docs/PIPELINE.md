@@ -261,14 +261,19 @@ Add interrupt handlers and callbacks to the roots. For a known callback
 region, `analyze.mz_far_pointers(exe, image, start, end)` yields CS:IP pairs
 whose four bytes fit within `image[start:end]` and whose segment words
 have MZ relocation entries. Choose the bounds carefully because ordinary
-data pointers also have relocations. `blocks16.near_table` reads near
-pointers from fixed-size records.
+data pointers also have relocations. For callbacks passed as arguments,
+`analyze.mz_pushed_far_pointers(exe, image, callees)` recognizes a relocated
+PUSH segment followed by PUSH offset and a direct far CALL. Supply the
+loaded (CS, IP) pairs of known callback consumers in `callees`.
+`blocks16.near_table` reads near pointers from fixed-size records.
 
 Use the `indirect` callback for computed targets. For a compiler switch
 that checks AX and jumps through CS:[BX+disp], call
 `blocks16.ax_switch_count(image, base, inst)` inside the callback. It
 returns an entry count for the recognized guard sequence or `None` for
-an unknown pattern. The caller supplies the table location to `near_table`.
+an unknown pattern. The index may use SHL AX,1 or ADD AX,AX. ADD AX,DX
+requires MOV AX,DX immediately before the comparison. The caller supplies
+the table location to `near_table`.
 
 Pass known non-returning **call sites** as `noreturn_calls={(cs, ip), ...}`
 to `discover` to avoid decoding data after a call. The call still pushes
@@ -278,7 +283,7 @@ MOV into AL for the return code. Another path entering at MOV AL or at
 the interrupt can still reach the following instruction.
 
 For known runtime-generated targets, use these helpers inside
-`replace(cs, inst)`. Both rewrite the decoded instruction in place.
+`replace(cs, inst)`. They rewrite the decoded instruction in place.
 Return `None` to keep normal discovery and lifting for that instruction.
 
 - `blocks16.writable_far(inst)` treats a direct 16:16 CALL or JMP as an
@@ -286,10 +291,22 @@ Return `None` to keep normal discovery and lifting for that instruction.
   chains where installation fills in a placeholder. Supply possible guest
   destinations as roots or through `indirect`, including the original
   destination if it can still be used.
+- `blocks16.writable_disp16(inst)` reads a direct memory operand's trailing
+  16-bit offset from CS at runtime. The operand keeps its own segment.
+  Use this for instructions such as INC [disp16] or CALL CS:[disp16].
+  An indexed address or a trailing immediate is unsupported.
 - `blocks16.stack_interrupt(inst, vector_offset)` folds a far call through
   SS:[BP+disp] to a stack-built INT stub. The interrupt handler receives
   the byte at SS:[BP+vector_offset]. Only use this for stubs equivalent
   to invoking the interrupt and returning with the stack balanced.
+
+For an entire opcode that changes at runtime, return the result of
+`step16.opcode_variants(inst.address, encodings, invalid="bad_opcode")`
+from the replacement hook. Pass all allowed encodings as byte strings of
+the same length, one or two bytes. These must be straight-line sequences
+with no branch into the middle. The lifter compiles each sequence and emits
+a switch reading the current bytes from CS. Unknown values call the host's
+`bad_opcode(CPU *)` with IP set to the slot.
 
 The driver supplies `emit_case`. Give each body its own C scope with a
 `CPU *cpu` from `runtime/recomp16/cpu.h`, then dispatch again at the new

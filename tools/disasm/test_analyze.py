@@ -9,6 +9,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from analyze import Analyzer, load_com, load_mz, mz_far_pointers  # noqa: E402
+from analyze import mz_pushed_far_pointers  # noqa: E402
 
 
 def mz_image(*, signature=b'MZ', pages=1, last_page=64, header_paras=2,
@@ -66,6 +67,28 @@ def test_far_pointers():
             raise AssertionError((start, end))
 
 
+def test_pushed_far_pointers():
+    # Relocate the pushed segment and the far callee. A matching sequence
+    # without a relocated argument is not evidence of a pointer.
+    exe = bytearray(mz_image(last_page=96, header_paras=3, size=96))
+    struct.pack_into('<H', exe, 6, 4)
+    struct.pack_into('<H', exe, 24, 28)
+    struct.pack_into('<8H', exe, 28, 0, 0, 3, 0, 11, 0, 14, 2)
+    exe[50:61] = bytes.fromhex('68 0200 68 3412 9a 7856 0100')
+    exe[61:72] = bytes.fromhex('68 0201 68 3412 9a 7856 0101')
+    image = load_mz(exe, 0x100)[0]
+    targets = {(0x101, 0x5678)}
+    assert list(mz_pushed_far_pointers(exe, image, targets)) == [(0x102, 0x1234)]
+    assert not list(mz_pushed_far_pointers(exe, image, [(0x100, 0x5678)]))
+    assert not list(mz_pushed_far_pointers(exe, image.replace(b'\x9a', b'\xea'), targets))
+    try:
+        list(mz_pushed_far_pointers(exe, image[:-1], targets))
+    except ValueError as exc:
+        assert 'image size' in str(exc)
+    else:
+        raise AssertionError('truncated image')
+
+
 def test_load_mz():
     data = bytearray(mz_image() + b'overlay')
     struct.pack_into('<H', data, 6, 1)
@@ -90,6 +113,7 @@ def test_load_mz():
 def main():
     test_load_com()
     test_far_pointers()
+    test_pushed_far_pointers()
     test_load_mz()
     # A 32-byte DOS header and 32-byte load module, matching the MZ size rules.
     analyzer = Analyzer(mz_image())
