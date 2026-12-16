@@ -22,6 +22,17 @@ from typing import Optional
 from decode16 import Decoder, Instruction, OpType
 
 
+def load_com(data, load_seg):
+    """Return (image, SS, SP, CS, IP) for a flat COM with a full 64 KiB segment.
+
+    Reserve the first 256 bytes for the host to populate the PSP. As with
+    load_mz, the image ends at the last loaded byte, before any free memory.
+    """
+    if not 0 < len(data) <= 0xFF00:
+        raise ValueError('COM image must fit after the PSP in one segment')
+    return bytes(0x100) + data, load_seg, 0xFFFE, load_seg, 0x100
+
+
 def load_mz(data, load_seg):
     """Load the resident MZ image and return (bytes, SS, SP, CS, IP).
 
@@ -29,21 +40,30 @@ def load_mz(data, load_seg):
     to the lifter. Appended overlays stay in the original file.
     """
     mz = Analyzer(data)
-    count, = struct.unpack_from('<H', data, 6)
-    ss, sp, _, ip, cs, table = struct.unpack_from('<6H', data, 14)
-    end = table + count * 4
-    if count and (table < 0x1C or end > mz.hdr_size):
-        raise ValueError('MZ relocation table outside header')
+    ss, sp, _, ip, cs = struct.unpack_from('<5H', data, 14)
     image = bytearray(data[mz.hdr_size:mz.img_size])
     if not image:
         raise ValueError('empty MZ load module')
-    for off, seg in struct.iter_unpack('<HH', data[table:end]):
-        at = seg * 16 + off
-        if at + 2 > len(image):
-            raise ValueError(f'MZ relocation outside image at {seg:04X}:{off:04X}')
+    for at in mz.relocation_sites():
         word, = struct.unpack_from('<H', image, at)
         struct.pack_into('<H', image, at, (word + load_seg) & 0xFFFF)
     return bytes(image), (ss + load_seg) & 0xFFFF, sp, (cs + load_seg) & 0xFFFF, ip
+
+
+def mz_far_pointers(exe, image, start, end):
+    """Yield (segment, offset) pairs wholly inside image[start:end].
+
+    Use the original EXE for relocation sites and the loaded image for
+    values. Callers select a known pointer region, since a relocated word
+    alone does not distinguish code pointers from ordinary segment values.
+    """
+    mz = Analyzer(exe)
+    if len(image) != mz.img_size - mz.hdr_size or not 0 <= start <= end <= len(image):
+        raise ValueError('invalid MZ far pointer range or image size')
+    for at in mz.relocation_sites():
+        if start <= at - 2 and at + 2 <= end:
+            off, seg = struct.unpack_from('<HH', image, at - 2)
+            yield seg, off
 
 
 @dataclass
@@ -117,6 +137,19 @@ class Analyzer:
 
         self.hdr_size = hdr_size
         self.img_size = img_size
+
+    def relocation_sites(self):
+        """Yield image-relative segment-word offsets in MZ relocation order."""
+        count, = struct.unpack_from('<H', self.data, 6)
+        table, = struct.unpack_from('<H', self.data, 24)
+        end = table + count * 4
+        if count and (table < 0x1C or end > self.hdr_size):
+            raise ValueError('MZ relocation table outside header')
+        for off, seg in struct.iter_unpack('<HH', self.data[table:end]):
+            at = seg * 16 + off
+            if at + 2 > self.img_size - self.hdr_size:
+                raise ValueError(f'MZ relocation outside image at {seg:04X}:{off:04X}')
+            yield at
 
     def find_overlays(self):
         """Locate all overlay modules in the file."""

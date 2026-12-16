@@ -2,7 +2,8 @@
 
 import unittest
 
-from blocks16 import discover, near_table
+from blocks16 import ax_switch_count, discover, near_table
+from decode16 import Decoder
 
 
 class Blocks(unittest.TestCase):
@@ -23,6 +24,51 @@ class Blocks(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(near_table(data, 2, 0, 3))
 
+    def test_switch_from_indirect_hook(self):
+        # The table is relative to CS, one paragraph into the image.
+        # JA skips the inline table, and entries 0 and 1 return separately.
+        data = bytes(16) + bytes.fromhex('3d 0100 77 0c d1e0 93 2effa7 0d00 1200 1300 c3 c3 c3')
+
+        def indirect(cs, inst, add):
+            count = ax_switch_count(data, 0x100, inst)
+            self.assertEqual(count, 2)
+            for target in near_table(data, cs, 16 + inst.op1.disp, count):
+                add(*target)
+
+        code, heads = discover('test', 0x100, data, [(0x101, 0)], indirect=indirect)
+        self.assertEqual(heads, {(0x101, ip) for ip in (0, 5, 17, 18, 19)})
+        self.assertNotIn((0x101, 13), code)
+
+    def test_switch_guard(self):
+        def count(guard, jump='2effa7 0002', start=0):
+            data = bytes.fromhex(guard + ' d1e0 93 ' + jump)
+            decoder = Decoder(data[start:], base_offset=0x1000 + start)
+            decoder.pos = len(bytes.fromhex(guard)) + 3 - start
+            return ax_switch_count(data, 0x100, decoder.decode_one())
+
+        self.assertEqual(count('3d 0a01 76 03 e9 0004'), 267)
+        self.assertIsNone(count('3d 0100 76 02 e9 0004'))
+        self.assertIsNone(count('3d 0100 77 00'))
+        self.assertIsNone(count('3d 0100 76 03 e9 0300'))
+        self.assertIsNone(count('3d 0100 77 20', 'ffa7 0002'))  # DS
+        self.assertIsNone(count('3d 0100 77 20', '2effa0 0002'))  # BX+SI
+        self.assertIsNone(count('3d 0100 77 20', '2eff97 0002'))  # CALL
+        self.assertIsNone(count('90 ' * 13 + '3d 0100 77 20', start=16))
+        with self.assertRaisesRegex(ValueError, 'wraps'):
+            count('3d 0100 77 20', '2effa7 feff')
+
+    def test_noreturn_calls(self):
+        # Keep the callee, omit only the fallthrough, even for indirect calls.
+        sites = {(0x100, 0)}
+        code, heads = self.decode('e8 0100 90 c3', noreturn_calls=sites)
+        self.assertEqual(heads, {(0x100, 0), (0x100, 4)})
+        self.assertNotIn((0x100, 3), code)
+        _, heads = self.decode('ff d0', noreturn_calls=sites)
+        self.assertEqual(heads, sites)
+        # A separate path can still branch to the instruction after the call.
+        _, heads = self.decode('ff d0 c3 eb fd', roots=(0, 3), noreturn_calls=sites)
+        self.assertIn((0x100, 2), heads)
+
     def test_indirect_and_replacement(self):
         def indirect(cs, inst, add):
             self.assertEqual(inst.mnemonic, 'call')
@@ -38,10 +84,11 @@ class Blocks(unittest.TestCase):
         self.assertNotIn((0x100, 3), code)
 
     def test_int(self):
-        for end in ('cd20', 'b8 074c cd21', 'b4 4c cd21'):
+        for end in ('cd20', 'b8 074c cd21', 'b4 4c cd21', 'b4 31 cd21', 'b8 0731 cd21'):
             self.decode(end)
         for image, roots, resume in [('b8 4c4c cd10 c3', (0,), 5),
                                      ('b8 4c4c cd21 c3', (0, 3), 5),
+                                     ('b4 31 cd21 c3', (0, 2), 4),
                                      ('b4 09 cd21 c3', (0,), 4)]:
             _, heads = self.decode(image, roots)
             self.assertIn((0x100, resume), heads)

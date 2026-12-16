@@ -251,11 +251,30 @@ for segment, offset, body in lift_blocks(code, heads, interrupt="int_handler"):
     emit_case(segment, offset, body)
 ```
 
-The image already includes relocations and excludes appended overlays.
-For unpacked code, pass the relocated bytes directly to `discover`. Add
-interrupt handlers and callbacks to the roots. `blocks16.near_table` reads
-near pointers from fixed-size records. Use the `indirect` callback for
-computed targets and `replace` for known instruction patches.
+The MZ image already includes relocations and excludes appended overlays.
+For flat COM programs, `analyze.load_com(raw, base)` returns the same tuple.
+It reserves a zeroed 256-byte PSP at the start of the image and assumes
+a full segment of memory with SP at FFFEh. The host fills in the PSP.
+For unpacked code, pass the relocated bytes directly to `discover`.
+
+Add interrupt handlers and callbacks to the roots. For a known callback
+region, `analyze.mz_far_pointers(exe, image, start, end)` yields CS:IP pairs
+whose four bytes fit within `image[start:end]` and whose segment words
+have MZ relocation entries. Choose the bounds carefully because ordinary
+data pointers also have relocations. `blocks16.near_table` reads near
+pointers from fixed-size records.
+
+Use the `indirect` callback for computed targets. For a compiler switch
+that checks AX and jumps through CS:[BX+disp], call
+`blocks16.ax_switch_count(image, base, inst)` inside the callback. It
+returns an entry count for the recognized guard sequence or `None` for
+an unknown pattern. The caller supplies the table location to `near_table`.
+
+Pass known non-returning **call sites** as `noreturn_calls={(cs, ip), ...}`
+to `discover` to avoid decoding data after a call. The call still pushes
+its return address. Discovery also recognizes DOS termination via INT 21h
+with an immediately preceding MOV of 31h or 4Ch into AH, including MOV AX.
+Use `replace` for instruction patches.
 
 The driver supplies `emit_case`. Give each body its own C scope with a
 `CPU *cpu` from `runtime/recomp16/cpu.h`, then dispatch again at the new

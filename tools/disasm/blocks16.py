@@ -6,6 +6,7 @@ Instruction.offset is the linear guest address, Instruction.address the IP.
 """
 # Copyright (c) 2026 DOS Ports contributors. MIT license, see LICENSE.
 
+import re
 import struct
 
 from decode16 import Decoder, OpType
@@ -31,6 +32,33 @@ def near_table(data, cs, offset, count, stride=2):
         yield cs, ip
 
 
+def ax_switch_count(data, base, inst):
+    """Infer the size of a guarded JMP word CS:[BX+disp] table, or None.
+
+    For use in an indirect hook on known compiler output. The guard compares
+    AX to the inclusive maximum and branches to the default case with JA
+    or an inverted short JBE over a near JMP. SHL AX,1 and XCHG AX,BX
+    then form the table index. Do not look behind the start of CS.
+    """
+    op = inst.op1
+    if (inst.mnemonic != 'jmp' or inst.op32 or inst.addr32 or
+            op.type != OpType.MEM or op.seg != 'cs' or op.base != 'bx' or op.index):
+        return None
+    at = inst.offset - base * 16
+    guard = re.search(rb'\x3d(..)(?:\x77(.)|\x76\x03\xe9(..))\xd1\xe0\x93\Z',
+                      data[at - min(inst.address, 11):at], re.DOTALL)
+    if not guard:
+        return None
+    # The default branch must bypass SHL, XCHG and the indexed jump.
+    skip = int.from_bytes(guard[2] or guard[3], 'little', signed=True)
+    if 0 <= skip < 3 + inst.length:
+        return None
+    count = int.from_bytes(guard[1], 'little') + 1
+    if (op.disp & 0xFFFF) + count * 2 > 0x10000:
+        raise ValueError('AX switch table wraps around code segment')
+    return count
+
+
 def _dos_exit(vector, previous):
     # Only infer AH from the preceding instruction on this path. A jump
     # directly to INT 21h can still enter it with another function number.
@@ -39,21 +67,25 @@ def _dos_exit(vector, previous):
     if vector != 0x21 or previous is None or previous.mnemonic != 'mov':
         return False
     dst, src = previous.op1, previous.op2
+    # Terminate and stay resident (31h) or return to the parent (4Ch).
     if dst.type == OpType.REG8 and dst.reg == 4:  # AH
-        return src.type == OpType.IMM8 and src.disp == 0x4C
+        return src.type == OpType.IMM8 and src.disp in (0x31, 0x4C)
     return (dst.type == OpType.REG16 and dst.reg == 0 and  # AX
-            src.type == OpType.IMM16 and src.disp >> 8 == 0x4C)
+            src.type == OpType.IMM16 and src.disp >> 8 in (0x31, 0x4C))
 
 
-def discover(module, base, data, heads, *, indirect=None, replace=None):
+def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn_calls=()):
     """Return (instructions by CS:IP, block heads) for a DOS load image.
 
     module labels diagnostics. base is the segment at data[0]. Supply roots
     for handlers and address-taken code. indirect(cs, inst, add) can enqueue
     computed targets with add(cs, ip). replace(cs, inst) may return a pair
     (byte length, body) for a custom terminator that resumes after the span.
+    noreturn_calls contains (CS, IP) call sites with no return edge. Keep
+    the call itself and allow other paths to reach its following bytes.
     """
     heads = set(heads)
+    noreturn_calls = frozenset(noreturn_calls)
     pending = list(heads)
     decoders = {}
     code = {}
@@ -104,7 +136,7 @@ def discover(module, base, data, heads, *, indirect=None, replace=None):
                     add(cs, op.disp)
                 elif indirect:
                     indirect(cs, inst, add)
-                if m.startswith('call'):
+                if m.startswith('call') and (cs, ip) not in noreturn_calls:
                     add(cs, nxt)
                 break
             if conditional(m):

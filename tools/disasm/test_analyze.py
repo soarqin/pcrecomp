@@ -8,7 +8,7 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from analyze import Analyzer, load_mz  # noqa: E402
+from analyze import Analyzer, load_com, load_mz, mz_far_pointers  # noqa: E402
 
 
 def mz_image(*, signature=b'MZ', pages=1, last_page=64, header_paras=2,
@@ -29,6 +29,41 @@ def rejects(data, message):
         assert message in str(exc), (message, str(exc))
     else:
         raise AssertionError(f'expected ValueError containing {message!r}')
+
+
+def test_load_com():
+    code = b'\xCD\x20'
+    assert load_com(code, 0x123) == (bytes(256) + code, 0x123, 0xFFFE, 0x123, 0x100)
+    assert len(load_com(bytes(0xFF00), 1)[0]) == 0x10000
+    for size in (0, 0xFF01):
+        try:
+            load_com(bytes(size), 1)
+        except ValueError as exc:
+            assert 'COM' in str(exc)
+        else:
+            raise AssertionError(size)
+
+
+def test_far_pointers():
+    # An independent segment at zero, then two pointers straddling a
+    # paragraph boundary. Table order differs from image order.
+    exe = bytearray(mz_image(last_page=80, header_paras=3, size=80) + b'overlay')
+    struct.pack_into('<H', exe, 6, 3)
+    struct.pack_into('<H', exe, 24, 28)
+    struct.pack_into('<6H', exe, 28, 0, 0, 4, 1, 0, 1)
+    struct.pack_into('<4H', exe, 48 + 14, 7, 1, 9, 0xFFFF)
+    image = load_mz(exe, 0x100)[0]
+    assert list(Analyzer(exe).relocation_sites()) == [0, 20, 16]
+    assert list(mz_far_pointers(exe, image, 0, 22)) == [(0xFF, 9), (0x101, 7)]
+    assert list(mz_far_pointers(exe, image, 14, 18)) == [(0x101, 7)]
+    assert not list(mz_far_pointers(exe, image, 15, 21))
+    for data, start, end in [(image, -1, 22), (image, 14, 33), (image[1:], 14, 18)]:
+        try:
+            list(mz_far_pointers(exe, data, start, end))
+        except ValueError as exc:
+            assert 'range' in str(exc)
+        else:
+            raise AssertionError((start, end))
 
 
 def test_load_mz():
@@ -53,6 +88,8 @@ def test_load_mz():
 
 
 def main():
+    test_load_com()
+    test_far_pointers()
     test_load_mz()
     # A 32-byte DOS header and 32-byte load module, matching the MZ size rules.
     analyzer = Analyzer(mz_image())
@@ -70,7 +107,7 @@ def main():
             'header extends past image')
     rejects(mz_image(size=48), 'declared image exceeds file size')
 
-    print('analyze: ok (MZ headers and relocation)')
+    print('analyze: ok (COM, MZ headers, relocation and far pointers)')
     return 0
 
 
