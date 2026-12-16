@@ -32,33 +32,58 @@ def near_table(data, cs, offset, count, stride=2):
         yield cs, ip
 
 
+def _shifted_ax_count(window, inst):
+    # TEST AL,mask / JNZ default / MOV CL,n / SHR AX,CL / CMP AX,max
+    # JA default / XCHG AX,BX. AX is already a byte offset after SHR.
+    match = re.fullmatch(rb'\xa8(.)\x75(.)\xb1(.)\xd3\xe8\x3d(..)\x77(.)\x93',
+                         window, re.DOTALL)
+    if not match:
+        return None
+    mask, reject, shift, maximum, above = (int.from_bytes(x, 'little') for x in match.groups())
+    # Reject the low n+1 bits so every accepted offset is word-aligned.
+    if not 1 <= shift <= 7 or mask != (2 << shift) - 1 or maximum & 1:
+        return None
+    # Both short branches must reach the same default beyond the jump.
+    if reject != above + 9 or reject > 0x7f or above < 1 + inst.length:
+        return None
+    default = (inst.address - 1 + above) & 0xFFFF
+    table = inst.op1.disp & 0xFFFF
+    if table <= default < table + maximum + 2:
+        return None
+    return maximum // 2 + 1
+
+
 def ax_switch_count(data, base, inst):
     """Infer the size of a guarded JMP word CS:[BX+disp] table, or None.
 
     For use in an indirect hook on known compiler output. The guard compares
     AX to the inclusive maximum and branches to the default case with JA
     or an inverted short JBE over a near JMP. Double AX with SHL or ADD
-    before XCHG AX,BX. Do not look behind the start of CS.
+    before XCHG AX,BX, or use a guarded SHR that leaves even offsets.
+    Do not look behind the start of CS.
     """
     op = inst.op1
     if (inst.mnemonic != 'jmp' or inst.op32 or inst.addr32 or
             op.type != OpType.MEM or op.seg != 'cs' or op.base != 'bx' or op.index):
         return None
     at = inst.offset - base * 16
-    window = data[at - min(inst.address, 13):at]
+    window = data[at - min(inst.address, 14):at]
     guard = re.search(rb'\x3d(..)(?:\x77(.)|\x76\x03\xe9(..))'
                       rb'(\xd1\xe0|\x03\xc0|\x01\xc0|\x03\xc2)\x93\Z',
                       window, re.DOTALL)
-    if not guard:
-        return None
-    # ADD AX,DX only doubles AX if MOV AX,DX directly precedes the guard.
-    if guard[4] == b'\x03\xc2' and not window[:guard.start()].endswith(b'\x8b\xc2'):
-        return None
-    # The default branch must bypass the scale, XCHG and the indexed jump.
-    skip = int.from_bytes(guard[2] or guard[3], 'little', signed=True)
-    if 0 <= skip < 3 + inst.length:
-        return None
-    count = int.from_bytes(guard[1], 'little') + 1
+    if guard:
+        # ADD AX,DX only doubles AX if MOV AX,DX directly precedes the guard.
+        if guard[4] == b'\x03\xc2' and not window[:guard.start()].endswith(b'\x8b\xc2'):
+            return None
+        # The default branch must bypass the scale, XCHG and the indexed jump.
+        skip = int.from_bytes(guard[2] or guard[3], 'little', signed=True)
+        if 0 <= skip < 3 + inst.length:
+            return None
+        count = int.from_bytes(guard[1], 'little') + 1
+    else:
+        count = _shifted_ax_count(window, inst)
+        if count is None:
+            return None
     if (op.disp & 0xFFFF) + count * 2 > 0x10000:
         raise ValueError('AX switch table wraps around code segment')
     return count

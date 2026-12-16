@@ -272,8 +272,12 @@ that checks AX and jumps through CS:[BX+disp], call
 `blocks16.ax_switch_count(image, base, inst)` inside the callback. It
 returns an entry count for the recognized guard sequence or `None` for
 an unknown pattern. The index may use SHL AX,1 or ADD AX,AX. ADD AX,DX
-requires MOV AX,DX immediately before the comparison. The caller supplies
-the table location to `near_table`.
+requires MOV AX,DX immediately before the comparison. For a shifted index,
+the helper also recognizes TEST AL followed by JNZ, MOV CL,n, SHR AX,CL,
+CMP AX,max, JA and XCHG AX,BX. The mask must test the low n+1 bits and
+both branches must skip to the same default. The resulting AX is an even
+byte offset, so an inclusive maximum of 6 covers four words. The caller
+supplies the table location to `near_table`.
 
 Pass known non-returning **call sites** as `noreturn_calls={(cs, ip), ...}`
 to `discover` to avoid decoding data after a call. The call still pushes
@@ -303,7 +307,9 @@ Return `None` to keep normal discovery and lifting for that instruction.
 For an entire opcode that changes at runtime, return the result of
 `step16.opcode_variants(inst.address, encodings, invalid="bad_opcode")`
 from the replacement hook. Pass all allowed encodings as byte strings of
-the same length, one or two bytes. These must be straight-line sequences
+the same length, from one to four bytes. Include segment prefixes in every
+encoding. Three-byte slots use a word and a byte read so the following
+byte stays untouched. These must be straight-line sequences
 with no branch into the middle. The lifter compiles each sequence and emits
 a switch reading the current bytes from CS. Unknown values call the host's
 `bad_opcode(CPU *)` with IP set to the slot.

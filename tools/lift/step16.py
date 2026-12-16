@@ -102,19 +102,25 @@ def _ordinary(lift, inst):
 
 
 def opcode_variants(ip, encodings, *, invalid):
-    """Return a discover replacement for a mutable one- or two-byte code slot.
+    """Return a discover replacement for a mutable one- to four-byte code slot.
 
     Decode every allowed byte sequence now. At runtime select the lifted
-    straight-line code with one CS read. The host supplies invalid(CPU *)
+    straight-line code by reading the slot in CS. The host supplies invalid(CPU *)
     for unexpected bytes. Only the slot start may be a branch target.
     """
     choices = tuple(dict.fromkeys(bytes(raw) for raw in encodings))
-    if not choices or len(choices[0]) not in (1, 2):
-        raise ValueError('expected one- or two-byte opcode variants')
+    if not choices or not 1 <= len(choices[0]) <= 4:
+        raise ValueError('expected one to four bytes per opcode variant')
     width = len(choices[0])
     if not 0 <= ip <= 0x10000 - width:
         raise ValueError('opcode slot outside code segment')
-    lines = [f'switch (mem_read{width * 8}(cpu, cpu->cs, 0x{ip:X})) {{']
+    if width == 3:
+        # Include prefixes in the dispatch key without reading past the slot.
+        key = (f'mem_read16(cpu, cpu->cs, 0x{ip:X}) | '
+               f'((uint32_t)mem_read8(cpu, cpu->cs, 0x{ip + 2:X}) << 16)')
+    else:
+        key = f'mem_read{width * 8}(cpu, cpu->cs, 0x{ip:X})'
+    lines = [f'switch ({key}) {{']
     lift = lift16.Lifter()
     for raw in choices:
         if len(raw) != width:

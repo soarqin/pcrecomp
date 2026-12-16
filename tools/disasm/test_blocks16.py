@@ -63,6 +63,44 @@ class Blocks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'wraps'):
             count('3d 0100 77 20', '2effa7 feff')
 
+    def test_shifted_switch(self):
+        # TEST rejects misaligned inputs. SHR leaves an even byte offset
+        # for three word entries. Both guards branch past the inline table.
+        guard = 'a8 07 75 15 b1 02 d3e8 3d 0400 77 0c 93'
+        jump = '2effa7 1300'
+        data = bytes(16) + bytes.fromhex(guard + jump + ' 1a00 1b00 1c00 c3 c3 c3 c3')
+
+        def indirect(cs, inst, add):
+            count = ax_switch_count(data, 0x100, inst)
+            self.assertEqual(count, 3)
+            for target in near_table(data, cs, 16 + inst.op1.disp, count):
+                add(*target)
+
+        code, heads = discover('test', 0x100, data, [(0x101, 0)], indirect=indirect)
+        self.assertEqual(heads, {(0x101, ip) for ip in (0, 4, 13, 25, 26, 27, 28)})
+        self.assertNotIn((0x101, 19), code)
+
+        def count(prefix, start=0, target=jump):
+            image = bytes.fromhex(prefix + target)
+            decoder = Decoder(image[start:], base_offset=0x1000 + start)
+            decoder.pos = len(bytes.fromhex(prefix)) - start
+            return ax_switch_count(image, 0x100, decoder.decode_one())
+
+        self.assertEqual(count('a8 ff 75 15 b1 07 d3e8 3d 0400 77 0c 93'), 3)
+        self.assertIsNone(count(guard, start=4))  # TEST crosses the segment start
+        self.assertIsNone(count(guard.replace('07', '03')))  # odd offsets still possible
+        self.assertIsNone(count(guard.replace('02', '08')))  # AL cannot guard bit 8
+        self.assertIsNone(count(guard.replace('0400', '0500')))
+        self.assertIsNone(count(guard.replace('75 15', '74 15')))
+        self.assertIsNone(count(guard.replace('75 15', '75 14')))
+        # Both guards agree but point inside the table or behind the jump.
+        self.assertIsNone(count(guard.replace('75 15', '75 13').replace('77 0c', '77 0a')))
+        self.assertIsNone(count(guard.replace('75 15', '75 85').replace('77 0c', '77 7c')))
+        self.assertIsNone(count(guard.replace('75 15', '75 0c').replace('77 0c', '77 03')))
+        self.assertIsNone(count('3d 0400 77 0c 93'))  # no proof of alignment
+        with self.assertRaisesRegex(ValueError, 'wraps'):
+            count(guard, target='2effa7 fcff')
+
     def test_noreturn_calls(self):
         # Keep the callee, omit only the fallthrough, even for indirect calls.
         sites = {(0x100, 0)}

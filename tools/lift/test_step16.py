@@ -86,9 +86,39 @@ class Step(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'outside'):
             opcode_variants(0xffff, [b'\x90\x90'], invalid='unknown')
         for choices in ([], [b''], [b'\x90', b'\x90\x90'], [b'\x90\xc3'],
-                        [b'\xcd\x21'], [b'\x75\xfe'], [b'\x66'], [b'\x90' * 3]):
+                        [b'\xcd\x21'], [b'\x75\xfe'], [b'\x66'], [b'\x90' * 5]):
             with self.assertRaises(ValueError):
                 opcode_variants(0, choices, invalid='unknown')
+
+    def test_wide_opcode_variants(self):
+        def replace(cs, inst):
+            if inst.address == 1:
+                return opcode_variants(1, [inst.raw, b'\x26\x88\x27', b'\x3e\x88\x07'],
+                                       invalid='unknown')
+
+        blocks = lift('90 26 88 07 c3', replace=replace)
+        self.assertEqual(set(blocks), {(0x100, 0), (0x100, 4)})
+        body = blocks[0x100, 0]
+        self.assertIn('mem_read16(cpu, cpu->cs, 0x1)', body)
+        self.assertIn('mem_read8(cpu, cpu->cs, 0x3)', body)
+        self.assertNotIn('mem_read32', body)
+        for value, seg, reg in [('78826', 'es', 'al'), ('278826', 'es', 'ah'),
+                                ('7883E', 'ds', 'al')]:
+            case = body.split(f'case 0x{value}:')[1].split('break;')[0]
+            self.assertIn(f'mem_write8(cpu, cpu->{seg}, cpu->bx, (uint8_t)(cpu->{reg}))', case)
+            self.assertIn('cpu->ip=4;', case)
+        self.assertIn('default: cpu->ip=1; unknown(cpu);', body)
+        size, body = opcode_variants(0xfffc, [b'\x90\x90\x90\x90'], invalid='unknown')
+        self.assertEqual(size, 4)
+        self.assertIn('mem_read32(cpu, cpu->cs, 0xFFFC)', body)
+        self.assertIn('cpu->ip=0;', body)
+        size, body = opcode_variants(0xfffd, [b'\x90\xf6\xf3'], invalid='unknown')
+        self.assertEqual(size, 3)
+        self.assertIn('mem_read8(cpu, cpu->cs, 0xFFFF)', body)
+        self.assertIn('cpu->ip = 0xFFFE;', body)
+        for ip, raw in [(0xfffe, '26 88 07'), (0, '26 88 47'), (0, '90 eb 00')]:
+            with self.assertRaises(ValueError):
+                opcode_variants(ip, [bytes.fromhex(raw)], invalid='unknown')
 
     def test_stack_interrupt(self):
         for offset, expr in [(-12, 'cpu->bp - 0xC'), (6, 'cpu->bp + 0x6')]:
