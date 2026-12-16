@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from analyze import Analyzer, load_com, load_mz, mz_far_pointers  # noqa: E402
 from analyze import mz_pushed_far_pointers  # noqa: E402
+from analyze import relocated_far_calls, relocated_far_pointers  # noqa: E402
 
 
 def mz_image(*, signature=b'MZ', pages=1, last_page=64, header_paras=2,
@@ -67,6 +68,28 @@ def test_far_pointers():
             raise AssertionError((start, end))
 
 
+def test_unpacked_relocations():
+    # Relocations from an unpacker, with no MZ header. The last CALL lacks
+    # a relocation and the JMP shares the CALL's pointer format.
+    image = bytes.fromhex('9a 3412 7856 ea bc9a f0de 9a 0100 0200')
+    sites = [8, 0, 3]
+    target = (0x5678, 0x1234)
+    assert list(relocated_far_pointers(image, iter(sites), 0, len(image))) == [
+        (6, (0xDEF0, 0x9ABC)), (1, target)]
+    assert list(relocated_far_calls(image, sites, 0, len(image))) == [(0, target)]
+    assert list(relocated_far_calls(image, sites, 0, 5)) == [(0, target)]
+    assert not list(relocated_far_calls(image, sites, 1, 5))  # opcode outside
+    assert not list(relocated_far_calls(image, sites, 0, 4))  # split segment
+    assert not list(relocated_far_calls(bytes.fromhex('0100 0200 9a'), [2], 0, 5))
+    for bad in (-1, len(image) - 1):
+        try:
+            list(relocated_far_pointers(image, [bad], 0, len(image)))
+        except ValueError as exc:
+            assert 'outside image' in str(exc)
+        else:
+            raise AssertionError(bad)
+
+
 def test_pushed_far_pointers():
     # Relocate the pushed segment and the far callee. A matching sequence
     # without a relocated argument is not evidence of a pointer.
@@ -113,6 +136,7 @@ def test_load_mz():
 def main():
     test_load_com()
     test_far_pointers()
+    test_unpacked_relocations()
     test_pushed_far_pointers()
     test_load_mz()
     # A 32-byte DOS header and 32-byte load module, matching the MZ size rules.

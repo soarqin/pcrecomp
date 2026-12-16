@@ -144,7 +144,8 @@ def _dos_exit(vector, previous, before):
             src.type == OpType.IMM16 and src.disp >> 8 in (0x31, 0x4C))
 
 
-def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn_calls=()):
+def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn_calls=(),
+             emu87_ints=None):
     """Return (instructions by CS:IP, block heads) for a DOS load image.
 
     module labels diagnostics. base is the segment at data[0]. Supply roots
@@ -155,6 +156,8 @@ def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn
     and return None for normal discovery and lifting.
     noreturn_calls contains (CS, IP) call sites with no return edge. Keep
     the call itself and allow other paths to reach its following bytes.
+    Set emu87_ints=True for a linked 8087 emulator. Its handler reads the
+    inline operands at the saved IP and returns past them. INT 3Dh is WAIT.
     """
     heads = set(heads)
     noreturn_calls = frozenset(noreturn_calls)
@@ -173,7 +176,8 @@ def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn
         if not (base <= cs <= 0xFFFF and 0 <= ip <= 0xFFFF and start + ip < len(data)):
             raise ValueError(f'{module}: out-of-image target {cs:04x}:{ip:04x}')
         if cs not in decoders:
-            decoders[cs] = Decoder(data[start:start + 65536], base_offset=cs * 16)
+            decoders[cs] = Decoder(data[start:start + 65536], base_offset=cs * 16,
+                                   emu87_ints=emu87_ints)
         decoder = decoders[cs]
         before = previous = None
         while True:
@@ -217,6 +221,9 @@ def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn
                 break
             if conditional(m):
                 add(cs, op.disp)
+                add(cs, nxt)
+                break
+            if inst.emu87_operand_ip is not None:
                 add(cs, nxt)
                 break
             if m == 'int':

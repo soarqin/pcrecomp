@@ -50,6 +50,29 @@ def load_mz(data, load_seg):
     return bytes(image), (ss + load_seg) & 0xFFFF, sp, (cs + load_seg) & 0xFFFF, ip
 
 
+def relocated_far_pointers(image, sites, start, end):
+    """Yield (pointer offset, (CS, IP)) in relocation order within image[start:end].
+
+    sites gives image-relative offsets of relocated segment words, including
+    those recovered by an unpacker. Only read complete 16:16 pointers.
+    """
+    if not 0 <= start <= end <= len(image):
+        raise ValueError('invalid far pointer range')
+    for at in sites:
+        if not 0 <= at <= len(image) - 2:
+            raise ValueError(f'relocation outside image at {at:#x}')
+        if start <= at - 2 and at + 2 <= end:
+            off, seg = struct.unpack_from('<HH', image, at - 2)
+            yield at - 2, (seg, off)
+
+
+def relocated_far_calls(image, sites, start, end):
+    """Yield (opcode offset, (CS, IP)) for 9A ptr16:16 in a known code region."""
+    for ptr, target in relocated_far_pointers(image, sites, start, end):
+        if ptr > start and image[ptr - 1] == 0x9A:
+            yield ptr - 1, target
+
+
 def mz_far_pointers(exe, image, start, end):
     """Yield (segment, offset) pairs wholly inside image[start:end].
 
@@ -58,12 +81,10 @@ def mz_far_pointers(exe, image, start, end):
     alone does not distinguish code pointers from ordinary segment values.
     """
     mz = Analyzer(exe)
-    if len(image) != mz.img_size - mz.hdr_size or not 0 <= start <= end <= len(image):
+    if len(image) != mz.img_size - mz.hdr_size:
         raise ValueError('invalid MZ far pointer range or image size')
-    for at in mz.relocation_sites():
-        if start <= at - 2 and at + 2 <= end:
-            off, seg = struct.unpack_from('<HH', image, at - 2)
-            yield seg, off
+    for _, target in relocated_far_pointers(image, mz.relocation_sites(), start, end):
+        yield target
 
 
 def mz_pushed_far_pointers(exe, image, callees):

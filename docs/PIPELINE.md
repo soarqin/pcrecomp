@@ -267,6 +267,24 @@ PUSH segment followed by PUSH offset and a direct far CALL. Supply the
 loaded (CS, IP) pairs of known callback consumers in `callees`.
 `blocks16.near_table` reads near pointers from fixed-size records.
 
+When an unpacker supplies the relocation sites, pass image-relative
+offsets of the relocated segment words to
+`analyze.relocated_far_pointers(image, sites, start, end)`. It yields
+`(pointer_offset, (cs, ip))` for each complete 16:16 pointer in the
+half-open range. In a known 16-bit code region,
+`analyze.relocated_far_calls(image, sites, start, end)` looks for a
+preceding 9Ah within the range and yields the opcode offset and target.
+Both offsets are relative to the image. Restrict the range to avoid
+mistaking data for calls.
+
+For a program that runs its own 8087 emulator, pass `emu87_ints=True`
+to `discover`. This selects the decoder mode for this image. For INT
+34h through 3Ch and the Borland INT 3Eh shortcut, `lift_blocks` calls
+the supplied interrupt handler with IP immediately after the vector
+byte. The guest emulator reads the inline operands there and advances
+the saved IP. Discovery starts the next block after those operands.
+INT 3Dh is treated as WAIT. Supply the emulator entry points as roots.
+
 Use the `indirect` callback for computed targets. For a compiler switch
 that checks AX and jumps through CS:[BX+disp], call
 `blocks16.ax_switch_count(image, base, inst)` inside the callback. It

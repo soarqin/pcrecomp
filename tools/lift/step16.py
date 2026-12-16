@@ -59,6 +59,9 @@ def _exit(inst, nxt, interrupt):
     m, op = inst.mnemonic, inst.op1
     if m == 'patch':
         return inst.body
+    if inst.emu87_operand_ip is not None:
+        # The guest handler advances the stacked IP past the inline operands.
+        return f'cpu->ip={inst.emu87_operand_ip}; {interrupt}(cpu,{inst.emu87_int});'
     if inst.op32 and (m in RETURNS + TRANSFERS or conditional(m)):
         raise ValueError('unsupported 32-bit control transfer')
     if m in RETURNS:

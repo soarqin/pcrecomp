@@ -127,6 +127,28 @@ class Blocks(unittest.TestCase):
         self.assertEqual(code[0x100, 2].body, 'custom')
         self.assertNotIn((0x100, 3), code)
 
+    def test_emu87_scope(self):
+        # Interleave ordinary and emulator decoders, including a nested
+        # discovery from the replacement hook. CD 37 07 embeds a ModR/M.
+        raw = bytes.fromhex('cd 37 07 c3')
+        ordinary = Decoder(raw)
+        emulator = Decoder(raw, emu87_ints=True)
+        self.assertEqual(ordinary.decode_one().length, 2)
+        self.assertEqual(emulator.decode_one().length, 3)
+
+        def replace(cs, inst):
+            if inst.emu87_int:
+                plain, heads = self.decode('cd 37 07 c3')
+                self.assertIn((cs, 2), heads)
+                self.assertEqual(plain[cs, 2].mnemonic, 'pop')
+
+        code, heads = self.decode('cd 37 07 c3', emu87_ints=True, replace=replace)
+        self.assertEqual(heads, {(0x100, 0), (0x100, 3)})
+        self.assertNotIn((0x100, 2), code)
+        for raw in ('cd', 'cd 34', 'cd 3c', 'cd 3c d9 86 00'):
+            with self.assertRaisesRegex(ValueError, 'cannot decode'):
+                self.decode(raw, emu87_ints=True)
+
     def test_int(self):
         for end in ('cd20', 'b8 074c cd21', 'b4 4c cd21', 'b4 31 cd21', 'b8 0731 cd21'):
             self.decode(end)

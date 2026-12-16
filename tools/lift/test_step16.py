@@ -129,6 +129,21 @@ class Step(unittest.TestCase):
             body = lift('ff 5e fc c3', replace=replace)[0x100, 0]
             self.assertEqual(body, f'cpu->ip=3; trap(cpu,mem_read8(cpu, cpu->ss, (uint16_t)({expr})));')
 
+    def test_emu87_interrupts(self):
+        for vector in range(0x34, 0x3C):
+            blocks = lift(f'cd {vector:02x} 86 3412 c3', emu87_ints=True)
+            self.assertEqual(set(blocks), {(0x100, 0), (0x100, 5)})
+            self.assertEqual(blocks[0x100, 0], f'cpu->ip=2; trap(cpu,{vector});')
+        # A prefix before CD counts towards the saved IP. The encoded
+        # segment override after CD 3C belongs to the emulator instead.
+        blocks = lift('2e cd 3c d9 46 fc cd 3e f2 90 cd 3d c3', emu87_ints=True)
+        self.assertEqual(set(blocks), {(0x100, 0), (0x100, 6), (0x100, 10)})
+        self.assertEqual(blocks[0x100, 0], 'cpu->ip=3; trap(cpu,60);')
+        self.assertEqual(blocks[0x100, 6], 'cpu->ip=8; trap(cpu,62);')
+        self.assertIn('/* wait */', blocks[0x100, 10])
+        self.assertNotIn('trap', blocks[0x100, 10])
+        self.assertIn('trap(cpu,61)', lift('cd 3d c3')[0x100, 0])
+
     def test_interrupt(self):
         blocks = lift('cd 10 cf')
         self.assertEqual(blocks[0x100, 0], 'cpu->ip=2; trap(cpu,16);')
