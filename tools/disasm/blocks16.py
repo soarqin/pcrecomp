@@ -68,6 +68,13 @@ def _shifted_ax_count(window, inst):
     return maximum // 2 + 1
 
 
+def is_bx_jump(inst):
+    """Whether this is a 16-bit JMP word CS:[BX+disp]."""
+    op = inst.op1
+    return (inst.mnemonic == 'jmp' and not inst.op32 and not inst.addr32 and
+            op.type == OpType.MEM and op.seg == 'cs' and op.base == 'bx' and not op.index)
+
+
 def ax_switch_count(data, base, inst):
     """Infer the size of a guarded JMP word CS:[BX+disp] table, or None.
 
@@ -77,9 +84,7 @@ def ax_switch_count(data, base, inst):
     before XCHG AX,BX, or use a guarded SHR that leaves even offsets.
     Do not look behind the start of CS.
     """
-    op = inst.op1
-    if (inst.mnemonic != 'jmp' or inst.op32 or inst.addr32 or
-            op.type != OpType.MEM or op.seg != 'cs' or op.base != 'bx' or op.index):
+    if not is_bx_jump(inst):
         return None
     at = inst.offset - base * 16
     window = data[at - min(inst.address, 14):at]
@@ -99,9 +104,24 @@ def ax_switch_count(data, base, inst):
         count = _shifted_ax_count(window, inst)
         if count is None:
             return None
-    if (op.disp & 0xFFFF) + count * 2 > 0x10000:
+    if (inst.op1.disp & 0xFFFF) + count * 2 > 0x10000:
         raise ValueError('AX switch table wraps around code segment')
     return count
+
+
+def bx_switch_targets(data, base, cs, inst, *, default_count=None):
+    """Read a CS:[BX+disp] jump table in index order for an indirect hook.
+
+    Supply default_count only for known unguarded tables. Other indirect
+    transfers and unknown guards without a default yield no targets.
+    """
+    if not is_bx_jump(inst):
+        return ()
+    count = ax_switch_count(data, base, inst) or default_count
+    if count is None:
+        return ()
+    table = (cs, cs, inst.op1.disp & 0xFFFF, count)
+    return tuple(near_tables(data, base, [table]))
 
 
 def writable_disp16(inst):

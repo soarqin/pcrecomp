@@ -9,6 +9,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from analyze import Analyzer, load_com, load_mz, mz_far_pointers  # noqa: E402
+from analyze import load_mz_overlays, relocated_far_immediates, relocated_far_tables  # noqa: E402
 from analyze import mz_pushed_far_pointers  # noqa: E402
 from analyze import relocated_far_calls, relocated_far_pointers  # noqa: E402
 
@@ -90,6 +91,46 @@ def test_unpacked_relocations():
             raise AssertionError(bad)
 
 
+def test_far_tables():
+    # Unsorted and duplicate sites, overlapping pairs and a gap between runs.
+    image = bytes.fromhex('01 1000 1100 2000 2200 3000 3300 00000000 4000 4400')
+    sites = (19, 7, 11, 3, 7)
+    table = [(1, ((0x11, 0x10), (0x22, 0x20), (0x33, 0x30)))]
+    assert list(relocated_far_tables(image, iter(sites), 0, 21, min_count=2)) == table
+    assert list(relocated_far_tables(image, sites, 1, 13, min_count=3)) == table
+    assert not list(relocated_far_tables(image, sites, 2, 13, min_count=3))
+    assert not list(relocated_far_tables(image, sites, 1, 12, min_count=3))
+    try:
+        list(relocated_far_tables(image, sites, 0, 21, min_count=0))
+    except ValueError as exc:
+        assert 'positive' in str(exc)
+    else:
+        raise AssertionError('invalid run length')
+
+
+def test_far_immediates():
+    for raw, at, form in [
+        ('68 7856 68 3412', 1, 'push'),
+        ('b8 3412 ba 7856', 4, 'ax_dx'),
+        ('c7 46 fe 3412 c7 46 00 7856', 8, 'store'),
+        ('26 c7 47 02 3412 26 c7 47 04 7856', 10, 'store'),
+    ]:
+        image = bytes.fromhex(raw)
+        assert list(relocated_far_immediates(image, [at])) == [(at, form, (0x5678, 0x1234))]
+        assert not list(relocated_far_immediates(image, [0]))
+    for raw, at in [
+        ('68 7856 68 34', 1),                         # missing offset byte
+        ('b9 3412 ba 7856', 4),                      # CX instead of AX
+        ('c7 46 08 3412 c7 47 0a 7856', 8),          # different bases
+        ('c7 46 08 3412 c7 46 0c 7856', 8),          # nonadjacent words
+        ('c7 46 7e 3412 c7 46 80 7856', 8),          # signed disp8 wrap
+        ('2e c7 44 08 3412 26 c7 44 0a 7856', 10),   # different segments
+        ('c7 44 08 3412 26 c7 44 0a 7856', 9),      # missing prefix
+        ('26 c7 44 08 3412 c7 44 0a 7856', 9),      # only first store prefixed
+    ]:
+        assert not list(relocated_far_immediates(bytes.fromhex(raw), [at])), raw
+
+
 def test_pushed_far_pointers():
     # Relocate the pushed segment and the far callee. A matching sequence
     # without a relocated argument is not evidence of a pointer.
@@ -133,12 +174,39 @@ def test_load_mz():
             raise AssertionError(error)
 
 
+def test_mz_overlays():
+    resident = mz_image().ljust(512, b'\0')
+    assert not list(load_mz_overlays(resident, 0))
+    # Skip an MZ signature inside the first overlay's payload. The last
+    # overlay has no page padding and has its own relocation table.
+    first = bytearray(mz_image(pages=2, last_page=0, size=1024))
+    first[512:576] = mz_image()
+    last = bytearray(mz_image())
+    struct.pack_into('<H', last, 6, 1)
+    struct.pack_into('<4H', last, 24, 28, 2, 14, 1)
+    struct.pack_into('<H', last, 62, 0xFFF0)
+    exe = resident + first + last
+    assert list(load_mz_overlays(exe, 0x20)) == [
+        (bytes(first[32:]), ()), (bytes(30) + b'\x10\0', (30,))]
+    for bad in (exe[:-1], resident + b'MZ', resident + mz_image(pages=0),
+                resident + mz_image(signature=b'NE')):
+        try:
+            list(load_mz_overlays(bad, 0))
+        except ValueError as exc:
+            assert 'MZ' in str(exc)
+        else:
+            raise AssertionError('malformed overlay')
+
+
 def main():
     test_load_com()
     test_far_pointers()
     test_unpacked_relocations()
+    test_far_tables()
+    test_far_immediates()
     test_pushed_far_pointers()
     test_load_mz()
+    test_mz_overlays()
     # A 32-byte DOS header and 32-byte load module, matching the MZ size rules.
     analyzer = Analyzer(mz_image())
     assert analyzer.hdr_size == 32
@@ -155,7 +223,7 @@ def main():
             'header extends past image')
     rejects(mz_image(size=48), 'declared image exceeds file size')
 
-    print('analyze: ok (COM, MZ headers, relocation and far pointers)')
+    print('analyze: ok (COM, MZ headers and overlays, relocation and far pointers)')
     return 0
 
 

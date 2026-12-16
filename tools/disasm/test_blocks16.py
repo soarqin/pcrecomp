@@ -2,7 +2,8 @@
 
 import unittest
 
-from blocks16 import ax_switch_count, discover, near_table, near_tables, stack_interrupt, writable_far
+from blocks16 import ax_switch_count, bx_switch_targets, discover, near_table, near_tables
+from blocks16 import stack_interrupt, writable_far
 from decode16 import Decoder
 
 
@@ -55,12 +56,28 @@ class Blocks(unittest.TestCase):
         def indirect(cs, inst, add):
             count = ax_switch_count(data, 0x100, inst)
             self.assertEqual(count, 2)
-            for target in near_table(data, cs, 16 + inst.op1.disp, count):
+            for target in bx_switch_targets(data, 0x100, cs, inst, default_count=8):
                 add(*target)
 
         code, heads = discover('test', 0x100, data, [(0x101, 0)], indirect=indirect)
         self.assertEqual(heads, {(0x101, ip) for ip in (0, 5, 17, 18, 19)})
         self.assertNotIn((0x101, 13), code)
+
+    def test_unguarded_switch(self):
+        data = bytes.fromhex('2effa7 0500 0900 0900 c3')
+        inst = Decoder(data, base_offset=0x1000).decode_one()
+        self.assertEqual(bx_switch_targets(data, 0x100, 0x100, inst), ())
+        targets = bx_switch_targets(data, 0x100, 0x100, inst, default_count=2)
+        self.assertEqual(targets, ((0x100, 9), (0x100, 9)))
+        with self.assertRaisesRegex(ValueError, 'outside image'):
+            bx_switch_targets(data, 0x100, 0x100, inst, default_count=3)
+        for raw in ('ffa7 0500', '2effa0 0500', '2eff97 0500', '662effa7 0500'):
+            other = Decoder(bytes.fromhex(raw), base_offset=0x1000).decode_one()
+            self.assertEqual(bx_switch_targets(data, 0x100, 0x100, other, default_count=2), ())
+        data = bytes.fromhex('2effa7 feff') + bytes(65536)
+        inst = Decoder(data, base_offset=0x1000).decode_one()
+        with self.assertRaisesRegex(ValueError, 'outside image'):
+            bx_switch_targets(data, 0x100, 0x100, inst, default_count=2)
 
     def test_switch_guard(self):
         def count(guard, jump='2effa7 0002', start=0, scale='d1e0'):

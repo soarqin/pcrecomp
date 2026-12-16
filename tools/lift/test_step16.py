@@ -7,8 +7,8 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'disasm'))
 
-from blocks16 import discover, stack_interrupt, writable_disp16, writable_far
-from step16 import host_far_call, lift_blocks, opcode_variants
+from blocks16 import bx_switch_targets, discover, stack_interrupt, writable_disp16, writable_far
+from step16 import host_far_call, lift_blocks, opcode_variants, staged_emu87, static_bx_jump
 
 
 def lift(hex_bytes, **kwargs):
@@ -25,6 +25,25 @@ class Step(unittest.TestCase):
         body = lift('ff 1e 0001 c3')[0x100, 0]
         self.assertLess(body.index('mem_read32'), body.index('push16'))
         self.assertIn('cpu->cs=target>>16;', body)
+
+    def test_static_bx_jump(self):
+        raw = '2effa7 0500 0c00 0b00 0c00 c3 cb'
+
+        def indirect(cs, inst, add):
+            targets = bx_switch_targets(bytes.fromhex(raw), 0x100, cs, inst, default_count=3)
+            for target in targets:
+                add(*target)
+            static_bx_jump(inst, targets, invalid='bad_index')
+
+        blocks = lift(raw, indirect=indirect)
+        self.assertEqual(set(blocks), {(0x100, 0), (0x100, 11), (0x100, 12)})
+        self.assertEqual(blocks[0x100, 0], 'static const uint16_t table[]={12,11,12}; '
+                         'if(cpu->bx>=6) bad_index(cpu); cpu->ip=table[cpu->bx/2];')
+        for jump, targets in [('2effa7 0500', []), ('2effa7 0500', [(0x101, 0)]),
+                              ('2effa7 ffff', [(0x100, 1)]), ('ffe3', [(0x100, 1)])]:
+            with self.assertRaises(ValueError):
+                lift(jump, indirect=lambda cs, inst, add: static_bx_jump(
+                    inst, targets, invalid='bad_index'))
 
     def test_host_far_call(self):
         def replace(cs, inst):
@@ -170,6 +189,30 @@ class Step(unittest.TestCase):
         self.assertIn('/* wait */', blocks[0x100, 10])
         self.assertNotIn('trap', blocks[0x100, 10])
         self.assertIn('trap(cpu,61)', lift('cd 3d c3')[0x100, 0])
+
+    def test_staged_emu87(self):
+        def replace(cs, inst):
+            if inst.emu87_operand_ip is not None:
+                return staged_emu87(inst, 0x1234, 8, interrupt='trap')
+
+        # Include the prefix when locating the operand, and resume after it.
+        blocks = lift('2e cd 3c d9 46 fc cd 3e f2 90 c3', emu87_ints=True, replace=replace)
+        self.assertEqual(set(blocks), {(0x100, 0), (0x100, 6), (0x100, 10)})
+        self.assertEqual(blocks[0x100, 0], 'push16(cpu,cpu->cs);push16(cpu,6);'
+                         'mem_write8(cpu,0x1234,2,46);mem_write8(cpu,0x1234,3,205);'
+                         'mem_write8(cpu,0x1234,4,60);mem_write8(cpu,0x1234,5,217);'
+                         'mem_write8(cpu,0x1234,6,70);mem_write8(cpu,0x1234,7,252);'
+                         'cpu->cs=0x1234;cpu->ip=5;trap(cpu,60);')
+        self.assertTrue(blocks[0x100, 6].endswith('cpu->cs=0x1234;cpu->ip=6;trap(cpu,62);'))
+        data = b'\xc3' + bytes(0xfffc) + bytes.fromhex('cd 34 c0')
+        code, heads = discover('test', 0x100, data, [(0x100, 0xfffd)], emu87_ints=True,
+                               replace=replace)
+        self.assertIn('push16(cpu,0);', code[0x100, 0xfffd].body)
+        self.assertIn((0x100, 0), heads)
+        for raw, seg, ip in [('cd 3d', 1, 8), ('cd 34 c0', 1, 2), ('cd 34 c0', -1, 8)]:
+            with self.assertRaisesRegex(ValueError, '8087'):
+                lift(raw, emu87_ints=True, replace=lambda cs, inst: staged_emu87(
+                    inst, seg, ip, interrupt='trap'))
 
     def test_interrupt(self):
         blocks = lift('cd 10 cf')

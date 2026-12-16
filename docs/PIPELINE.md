@@ -252,7 +252,13 @@ for segment, offset, body in lift_blocks(code, heads, interrupt="int_handler"):
 ```
 
 The MZ image already includes relocations and excludes appended overlays.
-For flat COM programs, `analyze.load_com(raw, base)` returns the same tuple.
+For a chain of page-aligned MZ overlays, `analyze.load_mz_overlays(raw, base)`
+skips the resident image and yields each relocated image and its relocation
+sites. Each header must follow the preceding module at the next 512-byte
+boundary. The relocation factor can differ from the segment the port
+assigns for static dispatch. The port resolves its overlay manager's stubs.
+For flat COM programs, `analyze.load_com(raw, base)` returns the same
+five fields as `load_mz`.
 It reserves a zeroed 256-byte PSP at the start of the image and assumes
 a full segment of memory with SP at FFFEh. The host fills in the PSP.
 For unpacked code, pass the relocated bytes directly to `discover`.
@@ -283,6 +289,15 @@ preceding 9Ah within the range and yields the opcode offset and target.
 Both offsets are relative to the image. Restrict the range to avoid
 mistaking data for calls.
 
+`analyze.relocated_far_tables(image, sites, start, end, min_count=n)`
+groups adjacent pointers into runs of at least `n` entries. Each result
+contains the first pointer's byte offset and all targets in table order.
+`analyze.relocated_far_immediates(image, sites)` yields
+`(segment_word_offset, form, (cs, ip))` for pairs of PUSH immediates
+(`push`), MOV AX followed by MOV DX (`ax_dx`) and adjacent word stores
+with matching disp8 addressing modes (`store`). Filter candidates using
+the program's memory layout before adding code roots.
+
 For a program that runs its own 8087 emulator, pass `emu87_ints=True`
 to `discover`. This selects the decoder mode for this image. For INT
 34h through 3Ch and the Borland INT 3Eh shortcut, `lift_blocks` calls
@@ -290,6 +305,12 @@ the supplied interrupt handler with IP immediately after the vector
 byte. The guest emulator reads the inline operands there and advances
 the saved IP. Discovery starts the next block after those operands.
 INT 3Dh is treated as WAIT. Supply the emulator entry points as roots.
+For code outside guest RAM, the replacement hook can return
+`step16.staged_emu87(inst, seg, ret_ip, interrupt="trap")` on instructions
+with `inst.emu87_operand_ip is not None`. Add a compiled RETF at
+`(seg, ret_ip)` to the roots. Reserve enough writable bytes immediately
+before it for the longest such instruction. The emulator reads the staged
+operands and returns to the RETF, which resumes the original code.
 
 Use the `indirect` callback for computed targets. For a compiler switch
 that checks AX and jumps through CS:[BX+disp], call
@@ -302,6 +323,14 @@ CMP AX,max, JA and XCHG AX,BX. The mask must test the low n+1 bits and
 both branches must skip to the same default. The resulting AX is an even
 byte offset, so an inclusive maximum of 6 covers four words. The caller
 supplies the table location to `near_table`.
+
+`blocks16.bx_switch_targets(image, base, cs, inst)` combines guard
+recognition and a segment-bounded table read. For known unguarded tables
+pass `default_count`. Other indirect transfers yield an empty tuple.
+Enqueue each target with `add(*target)`. If the table is immutable and
+absent from RAM, also call `step16.static_bx_jump(inst, targets, invalid="fail")`
+in the indirect hook. This requires even BX offsets and a non-returning
+`fail(CPU *)` for out-of-range indices.
 
 Pass known non-returning **call sites** as `noreturn_calls={(cs, ip), ...}`
 to `discover` to avoid decoding data after a call. The call still pushes

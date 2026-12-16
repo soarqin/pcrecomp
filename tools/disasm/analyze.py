@@ -41,13 +41,41 @@ def load_mz(data, load_seg):
     """
     mz = Analyzer(data)
     ss, sp, _, ip, cs = struct.unpack_from('<5H', data, 14)
-    image = bytearray(data[mz.hdr_size:mz.img_size])
+    image = _relocate(mz, load_seg, mz.relocation_sites())
+    return image, (ss + load_seg) & 0xFFFF, sp, (cs + load_seg) & 0xFFFF, ip
+
+
+def _relocate(mz, load_seg, sites):
+    image = bytearray(mz.data[mz.hdr_size:mz.img_size])
     if not image:
         raise ValueError('empty MZ load module')
-    for at in mz.relocation_sites():
+    for at in sites:
         word, = struct.unpack_from('<H', image, at)
         struct.pack_into('<H', image, at, (word + load_seg) & 0xFFFF)
-    return bytes(image), (ss + load_seg) & 0xFFFF, sp, (cs + load_seg) & 0xFFFF, ip
+    return bytes(image)
+
+
+def load_mz_overlays(data, load_seg):
+    """Yield (relocated image, relocation sites) for page-aligned MZ overlays.
+
+    Skip the resident module. Each following module starts at the next
+    512-byte page, with no other trailers or gaps. Use the same relocation
+    factor for each module and leave overlay placement to the caller.
+    """
+    view = memoryview(data)
+    at = (Analyzer(view).img_size + 511) & ~511
+    while at < len(view):
+        mz = Analyzer(view[at:])
+        sites = tuple(mz.relocation_sites())
+        yield _relocate(mz, load_seg, sites), sites
+        at += (mz.img_size + 511) & ~511
+
+
+def _checked_sites(image, sites):
+    for at in sites:
+        if not 0 <= at <= len(image) - 2:
+            raise ValueError(f'relocation outside image at {at:#x}')
+        yield at
 
 
 def relocated_far_pointers(image, sites, start, end):
@@ -58,12 +86,60 @@ def relocated_far_pointers(image, sites, start, end):
     """
     if not 0 <= start <= end <= len(image):
         raise ValueError('invalid far pointer range')
-    for at in sites:
-        if not 0 <= at <= len(image) - 2:
-            raise ValueError(f'relocation outside image at {at:#x}')
+    for at in _checked_sites(image, sites):
         if start <= at - 2 and at + 2 <= end:
             off, seg = struct.unpack_from('<HH', image, at - 2)
             yield at - 2, (seg, off)
+
+
+def relocated_far_tables(image, sites, start, end, *, min_count):
+    """Yield (table offset, targets) for maximal runs of relocated 16:16 pointers."""
+    if min_count < 1:
+        raise ValueError('expected a positive minimum table length')
+    pointers = dict(relocated_far_pointers(image, sites, start, end))
+    for first in sorted(pointers):
+        if first - 4 in pointers:
+            continue
+        targets = []
+        at = first
+        while at in pointers:
+            targets.append(pointers[at])
+            at += 4
+        if len(targets) >= min_count:
+            yield first, tuple(targets)
+
+
+def relocated_far_immediates(image, sites):
+    """Yield (relocation offset, form, (CS, IP)) for 16-bit pointer candidates.
+
+    Match two PUSH immediates, MOV AX,off / MOV DX,seg, or adjacent MOV
+    stores through the same disp8 addressing mode. The caller distinguishes
+    callbacks from data pointers using the form and the program's layout.
+    """
+    for at in _checked_sites(image, sites):
+        seg, = struct.unpack_from('<H', image, at)
+        if at >= 1 and at + 5 <= len(image) and image[at - 1] == image[at + 2] == 0x68:
+            off, = struct.unpack_from('<H', image, at + 3)
+            yield at, 'push', (seg, off)
+        if at >= 4 and image[at - 4] == 0xB8 and image[at - 1] == 0xBA:
+            off, = struct.unpack_from('<H', image, at - 3)
+            yield at, 'ax_dx', (seg, off)
+        # C7 /0 [base+disp8],imm16. Both stores may carry a segment override.
+        if at < 8 or image[at - 3] != 0xC7 or image[at - 2] & 0xF8 != 0x40:
+            continue
+        first = at - 8
+        overrides = (0x26, 0x2E, 0x36, 0x3E)
+        if image[first] == 0xC7:
+            if first and image[first - 1] in overrides:
+                continue
+        else:
+            if at < 10 or image[at - 10] != image[at - 4] or image[at - 4] not in overrides:
+                continue
+            first -= 1
+        disp, off = struct.unpack_from('<bH', image, first + 2)
+        high_disp, = struct.unpack_from('<b', image, at - 1)
+        if image[first:first + 2] == image[at - 3:at - 1] and high_disp == disp + 2:
+            yield at, 'store', (seg, off)
 
 
 def relocated_far_calls(image, sites, start, end):
@@ -97,13 +173,12 @@ def mz_pushed_far_pointers(exe, image, callees):
     if len(image) != mz.img_size - mz.hdr_size:
         raise ValueError('invalid MZ image size')
     targets = frozenset(callees)
-    for at in mz.relocation_sites():
-        if at < 1 or at + 10 > len(image):
+    for at, form, target in relocated_far_immediates(image, mz.relocation_sites()):
+        if form != 'push' or at + 10 > len(image) or image[at + 5] != 0x9A:
             continue
-        if image[at - 1] == image[at + 2] == 0x68 and image[at + 5] == 0x9A:
-            seg, off, ip, cs = struct.unpack_from('<HxHxHH', image, at)
-            if (cs, ip) in targets:
-                yield seg, off
+        ip, cs = struct.unpack_from('<HH', image, at + 6)
+        if (cs, ip) in targets:
+            yield target
 
 
 @dataclass

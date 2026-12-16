@@ -5,7 +5,7 @@ the dispatcher. The caller owns dispatch, interrupt handling and image layout.
 """
 # Copyright (c) 2026 DOS Ports contributors. MIT license, see LICENSE.
 
-from blocks16 import RETURNS, TRANSFERS, LOOPS, conditional
+from blocks16 import RETURNS, TRANSFERS, LOOPS, conditional, is_bx_jump
 from decode16 import Decoder, OpType
 import lift16
 
@@ -102,6 +102,46 @@ def _ordinary(lift, inst):
         cx = 'cpu->ecx' if inst.addr32 else 'cpu->cx'
         body = f'while({cx}){{--{cx};\n' + body + '\n' + stop + '}'
     return body
+
+
+def static_bx_jump(inst, targets, *, invalid):
+    """Inline an immutable CS:[BX+disp] table in an indirect hook.
+
+    Enqueue the same targets with add(). BX must be an even byte offset
+    and invalid(CPU *) must terminate dispatch on an out-of-range index.
+    """
+    targets = tuple(targets)
+    if not is_bx_jump(inst) or not targets:
+        raise ValueError('expected a CS:[BX+disp] jump with targets')
+    if any(cs * 16 + inst.address != inst.offset or not 0 <= ip <= 0xFFFF
+           for cs, ip in targets):
+        raise ValueError('invalid near jump target')
+    if (inst.op1.disp & 0xFFFF) + 2 * len(targets) > 0x10000:
+        raise ValueError('jump table wraps around code segment')
+    values = ','.join(str(ip) for _, ip in targets)
+    inst.mnemonic = 'patch'
+    inst.body = (f'static const uint16_t table[]={{{values}}}; '
+                 f'if(cpu->bx>={2 * len(targets)}) {invalid}(cpu); cpu->ip=table[cpu->bx/2];')
+
+
+def staged_emu87(inst, seg, ret_ip, *, interrupt):
+    """Replace an 8087 emulator INT whose inline operands are outside guest RAM.
+
+    Reserve writable scratch space immediately before a compiled RETF at
+    seg:ret_ip. The handler advances the saved IP to that RETF, which
+    returns to the instruction after the original operands.
+    """
+    if inst.emu87_operand_ip is None:
+        raise ValueError('expected an 8087 interrupt with inline operands')
+    start = ret_ip - inst.length
+    if not 0 <= seg <= 0xFFFF or not 0 <= start < ret_ip <= 0xFFFF:
+        raise ValueError('invalid 8087 scratch space')
+    operand = start + ((inst.emu87_operand_ip - inst.address) & 0xFFFF)
+    resume = (inst.address + inst.length) & 0xFFFF
+    writes = ''.join(f'mem_write8(cpu,{seg:#x},{start + i},{b});'
+                     for i, b in enumerate(inst.raw))
+    return inst.length, (f'push16(cpu,cpu->cs);push16(cpu,{resume});{writes}'
+                         f'cpu->cs={seg:#x};cpu->ip={operand};{interrupt}(cpu,{inst.emu87_int});')
 
 
 def host_far_call(inst, handler):
