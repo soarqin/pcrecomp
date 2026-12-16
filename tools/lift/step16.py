@@ -104,6 +104,18 @@ def _ordinary(lift, inst):
     return body
 
 
+def host_far_call(inst, handler):
+    """Replace an indirect 16:16 CALL with a synchronous handler(CPU *).
+
+    The caller identifies the service at a known call site. Model the
+    completed far call and return without touching the guest stack.
+    """
+    if inst.mnemonic != 'call far' or inst.op32 or inst.op1.type != OpType.MEM:
+        raise ValueError(f'expected indirect 16:16 call at {inst.address:04x}')
+    resume = (inst.address + inst.length) & 0xFFFF
+    return inst.length, f'cpu->ip={resume}; {handler}(cpu);'
+
+
 def opcode_variants(ip, encodings, *, invalid):
     """Return a discover replacement for a mutable one- to four-byte code slot.
 

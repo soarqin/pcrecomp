@@ -2,7 +2,7 @@
 
 import unittest
 
-from blocks16 import ax_switch_count, discover, near_table, stack_interrupt, writable_far
+from blocks16 import ax_switch_count, discover, near_table, near_tables, stack_interrupt, writable_far
 from decode16 import Decoder
 
 
@@ -23,6 +23,29 @@ class Blocks(unittest.TestCase):
         self.assertEqual(list(near_table(data, 2, 0, 2, 3)), [(2, 1), (2, 3)])
         with self.assertRaises(ValueError):
             list(near_table(data, 2, 0, 3))
+
+    def test_segmented_tables(self):
+        # Two code segments share a table segment. One callback sits alone.
+        data = bytes.fromhex('0300 0400 90 c3 c3') + bytes(9) + bytes.fromhex('cb')
+        data += bytes(15) + bytes.fromhex('ff 0500 ffff 0600 0000')
+        tables = [(0x100, 0x102, 1, 2, 4), (0x101, 0x102, 7)]
+        roots = list(near_tables(data, 0x100, tables))
+        self.assertEqual(roots, [(0x100, 5), (0x100, 6), (0x101, 0)])
+        code, heads = discover('test', 0x100, data, roots)
+        self.assertEqual(set(code), set(roots))
+        self.assertEqual(heads, set(roots))
+        self.assertEqual(list(near_tables(data, 0x100, [(0x100, 0x100, 0, 2)])),
+                         [(0x100, 3), (0x100, 4)])
+
+    def test_segmented_table_bounds(self):
+        data = bytes(0x10020)
+        for table in [(0x100, 0xff, 0), (0xff, 0x100, 0), (0x100, 0x100, -1),
+                      (0x100, 0x100, 0xffff), (0x100, 0x100, 0xfffc, 2, 3),
+                      (0x100, 0x1101, 15)]:
+            with self.subTest(table=table), self.assertRaises(ValueError):
+                list(near_tables(data, 0x100, [table]))
+        self.assertEqual(list(near_tables(data, 0x100, [(0x100, 0x100, 0xfffe)])),
+                         [(0x100, 0)])
 
     def test_switch_from_indirect_hook(self):
         # The table is relative to CS, one paragraph into the image.

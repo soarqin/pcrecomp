@@ -8,7 +8,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'disasm'))
 
 from blocks16 import discover, stack_interrupt, writable_disp16, writable_far
-from step16 import lift_blocks, opcode_variants
+from step16 import host_far_call, lift_blocks, opcode_variants
 
 
 def lift(hex_bytes, **kwargs):
@@ -25,6 +25,33 @@ class Step(unittest.TestCase):
         body = lift('ff 1e 0001 c3')[0x100, 0]
         self.assertLess(body.index('mem_read32'), body.index('push16'))
         self.assertIn('cpu->cs=target>>16;', body)
+
+    def test_host_far_call(self):
+        def replace(cs, inst):
+            if inst.address == 1:
+                return host_far_call(inst, 'service')
+
+        # DS absolute, SS stack slot and a CS override have different lengths.
+        for call, resume in [('ff 1e 3412', 5), ('ff 5e f8', 4), ('2e ff 1e 3412', 6)]:
+            blocks = lift('90 ' + call + ' c3', replace=replace)
+            self.assertEqual(set(blocks), {(0x100, 0), (0x100, resume)})
+            body = blocks[0x100, 0]
+            self.assertTrue(body.endswith(f'cpu->ip={resume}; service(cpu);'), body)
+            self.assertNotIn('push16', body)
+        for invalid in ('ff 16 3412', '9a 0000 0100', 'ff 2e 3412', '66 ff 1e 3412', '90'):
+            with self.assertRaisesRegex(ValueError, 'indirect 16:16 call at 0001'):
+                lift('90 ' + invalid + ' c3', replace=replace)
+
+    def test_host_far_call_wrap(self):
+        data = b'\xc3' + bytes(0xfffb) + bytes.fromhex('ff 1e 1200')
+
+        def replace(cs, inst):
+            if inst.address == 0xfffc:
+                return host_far_call(inst, 'service')
+
+        code, heads = discover('test', 0x100, data, [(0x100, 0xfffc)], replace=replace)
+        self.assertEqual(heads, {(0x100, 0xfffc), (0x100, 0)})
+        self.assertEqual(code[0x100, 0xfffc].body, 'cpu->ip=0; service(cpu);')
 
     def test_split_block_and_counter(self):
         blocks = lift('90 90 67 e2 fc c3')

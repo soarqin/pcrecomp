@@ -21,7 +21,7 @@ def conditional(m):
     return m in LOOPS or (m.startswith('j') and m not in TRANSFERS)
 
 
-def near_table(data, cs, offset, count, stride=2):
+def near_table(data, cs, offset, count=1, stride=2):
     """Read count near pointers at an image-relative byte offset, as CS:IP roots."""
     if offset < 0 or count < 0 or stride < 2:
         raise ValueError('invalid near pointer table')
@@ -30,6 +30,21 @@ def near_table(data, cs, offset, count, stride=2):
     for n in range(count):
         ip, = struct.unpack_from('<H', data, offset + n * stride)
         yield cs, ip
+
+
+def near_tables(data, base, tables):
+    """Yield CS:IP roots from near pointers in one or more loaded segments.
+
+    Each record is (target_cs, table_seg, offset[, count[, stride]]).
+    The last two fields default to one pointer and a two-byte stride.
+    Keep each table within its 64 KiB segment, even in a larger image.
+    """
+    image = memoryview(data)
+    for cs, seg, offset, *layout in tables:
+        if not (0 <= base <= seg <= 0xFFFF and base <= cs <= 0xFFFF):
+            raise ValueError('invalid near pointer segment')
+        start = (seg - base) * 16
+        yield from near_table(image[start:start + 0x10000], cs, offset, *layout)
 
 
 def _shifted_ax_count(window, inst):

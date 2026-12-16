@@ -266,6 +266,12 @@ data pointers also have relocations. For callbacks passed as arguments,
 PUSH segment followed by PUSH offset and a direct far CALL. Supply the
 loaded (CS, IP) pairs of known callback consumers in `callees`.
 `blocks16.near_table` reads near pointers from fixed-size records.
+For tables at segment-relative addresses, use
+`blocks16.near_tables(image, base, tables)`. Each description is
+`(target_cs, table_seg, offset[, count[, stride]])`. A single callback
+needs only the first three fields. The default stride is two bytes.
+The reader checks the table against both the image and the 64 KiB
+source segment. The resulting roots retain the supplied target CS.
 
 When an unpacker supplies the relocation sites, pass image-relative
 offsets of the relocated segment words to
@@ -321,6 +327,13 @@ Return `None` to keep normal discovery and lifting for that instruction.
   SS:[BP+disp] to a stack-built INT stub. The interrupt handler receives
   the byte at SS:[BP+vector_offset]. Only use this for stubs equivalent
   to invoking the interrupt and returning with the stack balanced.
+
+To handle a known service called through a 16:16 memory pointer, return
+`step16.host_far_call(inst, "service")` from the replacement hook.
+The block sets IP to the following instruction, calls `service(cpu)`
+and returns to the dispatcher. The handler implements the complete
+call and return without a guest stack frame. The driver selects the
+call sites and provides the handler.
 
 For an entire opcode that changes at runtime, return the result of
 `step16.opcode_variants(inst.address, encodings, invalid="bad_opcode")`
