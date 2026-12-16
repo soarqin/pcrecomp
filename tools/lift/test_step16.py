@@ -7,7 +7,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'disasm'))
 
-from blocks16 import discover
+from blocks16 import discover, stack_interrupt, writable_far
 from step16 import lift_blocks
 
 
@@ -32,6 +32,24 @@ class Step(unittest.TestCase):
         self.assertIn('(--cpu->ecx)?1:5;', blocks[0x100, 1])
         self.assertIn('if (zf(cpu)) break;', lift('f2 ae c3')[0x100, 0])
         self.assertNotIn('while', lift('f3 c3')[0x100, 0])
+
+    def test_writable_far(self):
+        blocks = lift('9a 0000 0000 2e ea 0000 0000', replace=lambda cs, i: writable_far(i))
+        call, jump = blocks[0x100, 0], blocks[0x100, 5]
+        self.assertLess(call.index('mem_read32(cpu,cpu->cs,0x1)'), call.index('push16'))
+        self.assertIn('push16(cpu,cpu->cs);push16(cpu,5);cpu->cs=target>>16;', call)
+        self.assertIn('mem_read32(cpu,cpu->cs,0x7)', jump)
+        self.assertIn('cpu->ip=(uint16_t)target;cpu->cs=target>>16;', jump)
+        self.assertNotIn('push16', jump)
+
+    def test_stack_interrupt(self):
+        for offset, expr in [(-12, 'cpu->bp - 0xC'), (6, 'cpu->bp + 0x6')]:
+            def replace(cs, inst):
+                if inst.address == 0:
+                    stack_interrupt(inst, offset)
+
+            body = lift('ff 5e fc c3', replace=replace)[0x100, 0]
+            self.assertEqual(body, f'cpu->ip=3; trap(cpu,mem_read8(cpu, cpu->ss, (uint16_t)({expr})));')
 
     def test_interrupt(self):
         blocks = lift('cd 10 cf')

@@ -272,9 +272,24 @@ an unknown pattern. The caller supplies the table location to `near_table`.
 
 Pass known non-returning **call sites** as `noreturn_calls={(cs, ip), ...}`
 to `discover` to avoid decoding data after a call. The call still pushes
-its return address. Discovery also recognizes DOS termination via INT 21h
-with an immediately preceding MOV of 31h or 4Ch into AH, including MOV AX.
-Use `replace` for instruction patches.
+its return address. Discovery recognizes INT 21h termination when a MOV
+loads 31h or 4Ch into AH (including via AX), optionally followed by one
+MOV into AL for the return code. Another path entering at MOV AL or at
+the interrupt can still reach the following instruction.
+
+For known runtime-generated targets, use these helpers inside
+`replace(cs, inst)`. Both rewrite the decoded instruction in place.
+Return `None` to keep normal discovery and lifting for that instruction.
+
+- `blocks16.writable_far(inst)` treats a direct 16:16 CALL or JMP as an
+  indirect transfer through its own pointer bytes. This handles interrupt
+  chains where installation fills in a placeholder. Supply possible guest
+  destinations as roots or through `indirect`, including the original
+  destination if it can still be used.
+- `blocks16.stack_interrupt(inst, vector_offset)` folds a far call through
+  SS:[BP+disp] to a stack-built INT stub. The interrupt handler receives
+  the byte at SS:[BP+vector_offset]. Only use this for stubs equivalent
+  to invoking the interrupt and returning with the stack balanced.
 
 The driver supplies `emit_case`. Give each body its own C scope with a
 `CPU *cpu` from `runtime/recomp16/cpu.h`, then dispatch again at the new

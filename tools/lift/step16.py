@@ -71,7 +71,8 @@ def _exit(inst, nxt, interrupt):
             line += f'cpu->sp+={op.disp};'
         return line
     if m == 'int':
-        return f'cpu->ip={nxt}; {interrupt}(cpu,{op.disp});'
+        vector = op.disp if op.type == OpType.IMM8 else lift16._read(op)
+        return f'cpu->ip={nxt}; {interrupt}(cpu,{vector});'
     if m in TRANSFERS:
         return _transfer(m, op, nxt)
     if conditional(m):

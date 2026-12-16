@@ -2,7 +2,7 @@
 
 import unittest
 
-from blocks16 import ax_switch_count, discover, near_table
+from blocks16 import ax_switch_count, discover, near_table, stack_interrupt, writable_far
 from decode16 import Decoder
 
 
@@ -92,6 +92,54 @@ class Blocks(unittest.TestCase):
                                      ('b4 09 cd21 c3', (0,), 4)]:
             _, heads = self.decode(image, roots)
             self.assertIn((0x100, resume), heads)
+
+    def test_exit_code_after_function(self):
+        # AL can come from an immediate or register. Inline data is not code.
+        for prefix in ('b4 4c b0 02', 'b8 0031 8a c3'):
+            code, _ = self.decode(prefix + ' cd21 b8')
+            self.assertEqual(len(code), 3)
+        # Entering on MOV AL or INT 21h can bypass the AH load. Discover
+        # the alternate entry via a later branch, after decoding the exit.
+        for branch in ('eb f9', 'eb fb'):
+            _, heads = self.decode('74 07 b4 4c b0 02 cd21 c3 ' + branch)
+            self.assertIn((0x100, 8), heads)
+        for prefix in ('b4 4c b4 09', 'b4 4c 30 e4', 'b4 4c 8b c3', 'b4 09 b0 4c'):
+            _, heads = self.decode(prefix + ' cd21 c3')
+            self.assertIn((0x100, 6), heads)
+
+    def test_writable_far(self):
+        targets = []
+
+        def indirect(cs, inst, add):
+            targets.append((inst.mnemonic, inst.op1.seg, inst.op1.disp))
+            add(cs, 12)
+
+        def replace(cs, inst):
+            if inst.address in (0, 5):
+                writable_far(inst)
+
+        code, heads = self.decode('9a 0000 0000 2e ea 0000 0000 90 cb',
+                                  indirect=indirect, replace=replace)
+        self.assertEqual(heads, {(0x100, ip) for ip in (0, 5, 12)})
+        self.assertEqual(targets, [('call far', 'cs', 1), ('jmp far', 'cs', 7)])
+        self.assertEqual(code[0x100, 5].length, 6)
+        for invalid in ('e9 0000', 'ff 1e 0001', '66 9a 00000000 0000'):
+            with self.assertRaisesRegex(ValueError, 'expected direct'):
+                self.decode(invalid, replace=lambda cs, i: writable_far(i))
+
+    def test_stack_interrupt(self):
+        # A BP displacement equal to a DOS exit vector is still a memory read.
+        for disp in (0x20, 0x21):
+            def replace(cs, inst):
+                if inst.address == 2:
+                    stack_interrupt(inst, disp)
+
+            code, heads = self.decode('b4 4c ff 5e fc c3', replace=replace)
+            self.assertEqual(code[0x100, 2].mnemonic, 'int')
+            self.assertIn((0x100, 5), heads)
+        for invalid in ('ff 56 fc', 'ff 1e 0001', '3e ff 5e fc', '66 ff 5e fc'):
+            with self.assertRaisesRegex(ValueError, 'expected far call'):
+                self.decode(invalid, replace=lambda cs, i: stack_interrupt(i, 6))
 
     def test_bounds(self):
         with self.assertRaisesRegex(ValueError, 'test.*0100:0001'):

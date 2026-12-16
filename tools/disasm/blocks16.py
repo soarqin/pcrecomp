@@ -9,7 +9,7 @@ Instruction.offset is the linear guest address, Instruction.address the IP.
 import re
 import struct
 
-from decode16 import Decoder, OpType
+from decode16 import Decoder, Operand, OpType
 
 
 RETURNS = ('ret', 'retf', 'iret')
@@ -59,12 +59,41 @@ def ax_switch_count(data, base, inst):
     return count
 
 
-def _dos_exit(vector, previous):
-    # Only infer AH from the preceding instruction on this path. A jump
-    # directly to INT 21h can still enter it with another function number.
-    if vector == 0x20:
+def writable_far(inst):
+    """In a replace hook, read a patched 16:16 CALL/JMP target from CS at runtime."""
+    if (inst.mnemonic not in ('call', 'jmp') or inst.op32 or
+            inst.op1.type != OpType.FAR):
+        raise ValueError(f'expected direct 16:16 transfer at {inst.address:04x}')
+    # The pointer occupies the last four bytes, including on prefixed transfers.
+    inst.mnemonic += ' far'
+    inst.op1 = Operand(type=OpType.MEM, seg='cs', disp=inst.address + inst.length - 4,
+                       size=4)
+
+
+def stack_interrupt(inst, vector_offset):
+    """In a replace hook, fold a far call to an INT stub with vector at SS:[BP+offset]."""
+    op = inst.op1
+    if (inst.mnemonic != 'call far' or inst.op32 or op.type != OpType.MEM or
+            op.seg != 'ss' or op.base != 'bp' or op.index):
+        raise ValueError(f'expected far call through SS:[BP+disp] at {inst.address:04x}')
+    inst.mnemonic = 'int'
+    inst.op1 = Operand(type=OpType.MEM, seg='ss', base='bp', disp=vector_offset, size=1)
+
+
+def _mov_al(inst):
+    return (inst is not None and inst.mnemonic == 'mov' and
+            inst.op1.type == OpType.REG8 and inst.op1.reg == 0)
+
+
+def _dos_exit(vector, previous, before):
+    if vector.type != OpType.IMM8:
+        return False
+    if vector.disp == 0x20:
         return True
-    if vector != 0x21 or previous is None or previous.mnemonic != 'mov':
+    # Setting the return code in AL preserves the function number in AH.
+    if _mov_al(previous):
+        previous = before
+    if vector.disp != 0x21 or previous is None or previous.mnemonic != 'mov':
         return False
     dst, src = previous.op1, previous.op2
     # Terminate and stay resident (31h) or return to the parent (4Ch).
@@ -81,6 +110,8 @@ def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn
     for handlers and address-taken code. indirect(cs, inst, add) can enqueue
     computed targets with add(cs, ip). replace(cs, inst) may return a pair
     (byte length, body) for a custom terminator that resumes after the span.
+    It can also rewrite inst in place with writable_far or stack_interrupt
+    and return None for normal discovery and lifting.
     noreturn_calls contains (CS, IP) call sites with no return edge. Keep
     the call itself and allow other paths to reach its following bytes.
     """
@@ -103,12 +134,16 @@ def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn
         if cs not in decoders:
             decoders[cs] = Decoder(data[start:start + 65536], base_offset=cs * 16)
         decoder = decoders[cs]
-        previous = None
+        before = previous = None
         while True:
             if (cs, ip) in code:
-                # A second entry to a previously inferred DOS exit.
+                # A second path can enter either MOV AL or INT with a different AH.
                 inst = code[cs, ip]
-                if inst.mnemonic == 'int' and not _dos_exit(inst.op1.disp, previous):
+                if _mov_al(inst):
+                    before, previous = previous, inst
+                    ip = (ip + inst.length) & 0xFFFF
+                    inst = code.get((cs, ip))
+                if inst and inst.mnemonic == 'int' and not _dos_exit(inst.op1, previous, before):
                     add(cs, (ip + inst.length) & 0xFFFF)
                 break
             decoder.pos = ip
@@ -144,8 +179,8 @@ def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn
                 add(cs, nxt)
                 break
             if m == 'int':
-                if not _dos_exit(op.disp, previous):
+                if not _dos_exit(op, previous, before):
                     add(cs, nxt)
                 break
-            previous, ip = inst, nxt
+            before, previous, ip = previous, inst, nxt
     return code, heads
