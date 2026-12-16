@@ -233,6 +233,36 @@ Alternative linear-sweep approach when recursive descent is too slow or gets con
 - Port I/O dispatch for timer/VGA/keyboard
 - DOS INT handler integration
 
+### DOS basic blocks with guest return addresses
+
+For programs that switch stacks or return across function boundaries, a
+dispatcher can run one compiled block at a time. Add `tools/disasm` and
+`tools/lift` to the Python import path. Given MZ bytes and a load segment,
+the driver can start with the DOS entry point.
+
+```python
+from analyze import load_mz
+from blocks16 import discover
+from step16 import lift_blocks
+
+image, ss, sp, cs, ip = load_mz(exe, base)
+code, heads = discover("resident", base, image, [(cs, ip)])
+for segment, offset, body in lift_blocks(code, heads, interrupt="int_handler"):
+    emit_case(segment, offset, body)
+```
+
+The image already includes relocations and excludes appended overlays.
+For unpacked code, pass the relocated bytes directly to `discover`. Add
+interrupt handlers and callbacks to the roots. `blocks16.near_table` reads
+near pointers from fixed-size records. Use the `indirect` callback for
+computed targets and `replace` for known instruction patches.
+
+The driver supplies `emit_case`. Give each body its own C scope with a
+`CPU *cpu` from `runtime/recomp16/cpu.h`, then dispatch again at the new
+CS:IP. The named interrupt handler receives the CPU and vector. Calls
+push real guest return addresses. Direct MOV stores through CS mark
+writable immediates. Other self-modifying code needs explicit handling.
+
 ### Differential test (`tools/lift/difftest.py`)
 
 **Goal**: catch a wrong flag before a play session does.

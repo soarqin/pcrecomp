@@ -190,6 +190,33 @@ def _label(addr: int, prefix: str = '') -> str:
     return f'L_{addr:06X}'
 
 
+def patch_immediates(inst, smc, segment_base):
+    """Rewrite immediates in place using write sites in inst.offset coordinates."""
+    # Self-modified immediates. Hand-written inner loops patch constants
+    # into their own instructions before running them -- the JAM wall
+    # scaler stores its per-column step into an `add edx, imm32` with
+    # `mov cs:[imm], edx` -- so a constant lifted as a C literal is the
+    # placeholder the programmer typed (often 12345678h), not the value.
+    # `smc_imm` holds the linear addresses something writes to; an
+    # immediate overlapping one is read from guest memory instead. The
+    # immediate is always an instruction's trailing bytes.
+    for op in (inst.op1, inst.op2, inst.op3):
+        if op is None or op.type not in (OpType.IMM8, OpType.IMM16, OpType.IMM32):
+            continue
+        n = {OpType.IMM8: 1, OpType.IMM16: 2, OpType.IMM32: 4}[op.type]
+        opc = inst.raw.lstrip(bytes([0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF2, 0xF3]))[:1]
+        sext = opc in (b'\x83', b'\x6b', b'\x6a')    # imm8, widened by the CPU
+        if sext:
+            n = 1
+        at = inst.offset + inst.length - n
+        if not any(a in smc for a in range(at, at + n)):
+            continue
+        if sext:
+            raise ValueError(f'self-modified sign-extended imm8 at {inst.offset:X}')
+        op.type, op.seg, op.base, op.index = OpType.MEM, 'cs', '', ''
+        op.disp, op.size = (at - segment_base) & 0xFFFF, n
+
+
 class Lifter:
     """Lifts x86-16 instructions to C code."""
 
@@ -298,31 +325,9 @@ class Lifter:
                 if op and op.type == OpType.IMM16:
                     op.disp = (op.disp + self.load_seg) & 0xFFFF
 
-        # Self-modified immediates. Hand-written inner loops patch constants
-        # into their own instructions before running them -- the JAM wall
-        # scaler stores its per-column step into an `add edx, imm32` with
-        # `mov cs:[imm], edx` -- so a constant lifted as a C literal is the
-        # placeholder the programmer typed (often 12345678h), not the value.
-        # `smc_imm` holds the linear addresses something writes to; an
-        # immediate overlapping one is read from guest memory instead. The
-        # immediate is always an instruction's trailing bytes.
         smc = getattr(self, 'smc_imm', None)
         if smc and _CODE_SEG is not None:
-            for op in (op1, op2, op3):
-                if op is None or op.type not in (OpType.IMM8, OpType.IMM16, OpType.IMM32):
-                    continue
-                n = {OpType.IMM8: 1, OpType.IMM16: 2, OpType.IMM32: 4}[op.type]
-                opc = inst.raw.lstrip(bytes([0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF2, 0xF3]))[:1]
-                sext = opc in (b'\x83', b'\x6b', b'\x6a')    # imm8, widened by the CPU
-                if sext:
-                    n = 1
-                at = inst.offset + inst.length - n
-                if not any(a in smc for a in range(at, at + n)):
-                    continue
-                if sext:
-                    raise ValueError(f'self-modified sign-extended imm8 at {inst.offset:X}')
-                op.type, op.seg, op.base, op.index = OpType.MEM, 'cs', '', ''
-                op.disp, op.size = (at - int(_CODE_SEG, 16) * 16) & 0xFFFF, n
+            patch_immediates(inst, smc, int(_CODE_SEG, 16) * 16)
 
         # The source operand of a string instruction is DS:SI *by default* and
         # takes a segment override like any other memory reference; the ES:DI

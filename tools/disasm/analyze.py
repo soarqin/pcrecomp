@@ -22,6 +22,30 @@ from typing import Optional
 from decode16 import Decoder, Instruction, OpType
 
 
+def load_mz(data, load_seg):
+    """Load the resident MZ image and return (bytes, SS, SP, CS, IP).
+
+    Apply relocations once, before decoding. Do not also pass reloc_words
+    to the lifter. Appended overlays stay in the original file.
+    """
+    mz = Analyzer(data)
+    count, = struct.unpack_from('<H', data, 6)
+    ss, sp, _, ip, cs, table = struct.unpack_from('<6H', data, 14)
+    end = table + count * 4
+    if count and (table < 0x1C or end > mz.hdr_size):
+        raise ValueError('MZ relocation table outside header')
+    image = bytearray(data[mz.hdr_size:mz.img_size])
+    if not image:
+        raise ValueError('empty MZ load module')
+    for off, seg in struct.iter_unpack('<HH', data[table:end]):
+        at = seg * 16 + off
+        if at + 2 > len(image):
+            raise ValueError(f'MZ relocation outside image at {seg:04X}:{off:04X}')
+        word, = struct.unpack_from('<H', image, at)
+        struct.pack_into('<H', image, at, (word + load_seg) & 0xFFFF)
+    return bytes(image), (ss + load_seg) & 0xFFFF, sp, (cs + load_seg) & 0xFFFF, ip
+
+
 @dataclass
 class Function:
     """A detected function in the binary."""

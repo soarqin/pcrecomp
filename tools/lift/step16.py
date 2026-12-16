@@ -1,0 +1,132 @@
+"""Lift blocks16 output to C bodies for a CS:IP dispatcher (recomp16/cpu.h).
+
+Unlike Lifter.lift_function, calls push guest return addresses and yield to
+the dispatcher. The caller owns dispatch, interrupt handling and image layout.
+"""
+# Copyright (c) 2026 DOS Ports contributors. MIT license, see LICENSE.
+
+from blocks16 import RETURNS, TRANSFERS, LOOPS, conditional
+from decode16 import OpType
+import lift16
+
+
+_STRINGS = {op + size for op in ('movs', 'stos', 'lods', 'ins', 'outs', 'scas', 'cmps')
+            for size in 'bwd'}
+
+
+def _writes(code):
+    """Linear byte addresses written by direct MOVs into the code segment."""
+    sites = set()
+    for (cs, _), inst in code.items():
+        op = inst.op1
+        if (inst.mnemonic == 'mov' and op.type in (OpType.MEM, OpType.MOFFS)
+                and op.seg == 'cs' and not op.base and not op.index):
+            at = cs * 16 + (op.disp & 0xFFFF)
+            sites.update(range(at, at + op.size))
+    return sites
+
+
+def _transfer(m, op, nxt):
+    far = op.type == OpType.FAR or m.endswith('far')
+    line = ''
+    if op.type == OpType.FAR:
+        target, seg = op.disp, op.far_seg
+    elif op.type in (OpType.REL8, OpType.REL16):
+        target = op.disp
+    elif far:
+        if op.type != OpType.MEM:
+            raise ValueError('far transfer requires a memory pointer')
+        s, off = lift16._mem_addr(op)
+        # Both halves of the pointer must be fetched before a far call
+        # pushes anything, even if the pointer aliases the stack.
+        read = lift16._acc('mem_read32', off)
+        line = f'uint32_t target={read}(cpu,{s},{off});'
+        target, seg = '(uint16_t)target', 'target>>16'
+    else:
+        target = lift16._read(op)
+    line += f'cpu->ip={target};'
+    if m.startswith('call'):
+        if far:
+            line += 'push16(cpu,cpu->cs);'
+        line += f'push16(cpu,{nxt});'
+    if far:
+        line += f'cpu->cs={seg};'
+    return line
+
+
+def _exit(inst, nxt, interrupt):
+    """C for a block terminator, or None for an ordinary instruction."""
+    m, op = inst.mnemonic, inst.op1
+    if m == 'patch':
+        return inst.body
+    if inst.op32 and (m in RETURNS + TRANSFERS or conditional(m)):
+        raise ValueError('unsupported 32-bit control transfer')
+    if m in RETURNS:
+        line = 'cpu->ip=pop16(cpu);'
+        if m != 'ret':
+            line += 'cpu->cs=pop16(cpu);'
+        if m == 'iret':
+            line += 'cpu->flags=pop16(cpu);'
+        if op:
+            line += f'cpu->sp+={op.disp};'
+        return line
+    if m == 'int':
+        return f'cpu->ip={nxt}; {interrupt}(cpu,{op.disp});'
+    if m in TRANSFERS:
+        return _transfer(m, op, nxt)
+    if conditional(m):
+        if m in LOOPS:
+            cx = 'cpu->ecx' if inst.addr32 else 'cpu->cx'
+            cond = {'loop': f'--{cx}', 'loopz': f'--{cx} && zf(cpu)',
+                    'loopnz': f'--{cx} && !zf(cpu)', 'jcxz': f'!{cx}'}[m]
+        else:
+            cond = f'cc_{m[1:]}(cpu)'
+        return f'cpu->ip=({cond})?{op.disp}:{nxt};'
+
+
+def _ordinary(lift, inst):
+    lift.output = []
+    lift.lift_instruction(inst, 0)
+    body = '\n'.join(lift.output)
+    if not body or any(tag in body for tag in ('UNHANDLED', '???', 'TODO', '/* FPU:')):
+        raise ValueError(f'cannot lift {inst}')
+    m = inst.mnemonic
+    if inst.prefix and m in _STRINGS:
+        stop = ''
+        if m.startswith(('scas', 'cmps')):
+            stop = 'if (zf(cpu)) break;' if inst.prefix == 'repnz' else 'if (!zf(cpu)) break;'
+        cx = 'cpu->ecx' if inst.addr32 else 'cpu->cx'
+        body = f'while({cx}){{--{cx};\n' + body + '\n' + stop + '}'
+    return body
+
+
+def lift_blocks(code, heads, *, interrupt):
+    """Yield (cs, ip, C statements) in address order. Scope each body separately.
+
+    interrupt names a C handler taking (CPU *, vector). Replacement bodies
+    must set the next CS:IP. Like lift_function, this rewrites operands in
+    place for self-modifying code. Only direct CS stores are inferred.
+    """
+    writes = _writes(code)
+    lift = lift16.Lifter()
+    for cs, start in sorted(heads):
+        lines = []
+        ip = start
+        while True:
+            inst = code[cs, ip]
+            nxt = (ip + inst.length) & 0xFFFF
+            try:
+                end = _exit(inst, nxt, interrupt)
+                if end is not None:
+                    lines.append(end)
+                    break
+                if writes:
+                    lift16.patch_immediates(inst, writes, cs * 16)
+                lines.append(_ordinary(lift, inst))
+            except ValueError as exc:
+                raise ValueError(f'{cs:04x}:{ip:04x}: {exc}') from exc
+            ip = nxt
+            if (cs, ip) in heads:
+                lines.append(f'cpu->ip={ip};')
+                break
+        yield cs, start, '\n'.join(lines)
