@@ -1127,6 +1127,17 @@ class Lifter:
             lines.append("  _flag_k = FK_EFLAGS; _flag_a = _ov ? 0x801u : 0u; _flag_b = 0; _cf = _ov; }")
             self._flag_state = None
 
+        elif m == 'imul' and self.precise_carry and len(ops) in (2, 3):
+            # Truncated signed product. Widen before multiplying, then test
+            # whether sign extension of the stored result recovers it.
+            t = f"int{ops[0].size * 8}_t"
+            a, b = (self._fmt_read(op) for op in ops[-2:])
+            lines.append(f"{{ int64_t _product = (int64_t)({t})({a}) * ({t})({b}); {comment}")
+            lines.append(f"  {self._fmt_write(ops[0], '(uint32_t)_product')};")
+            lines.append(f"  _cf = _product != ({t})_product; _flag_k = FK_EFLAGS; "
+                         "_flag_a = _cf ? 0x801u : 0u; _flag_b = 0; }")
+            self._flag_state = None
+
         elif m == 'imul':
             # The low half of a product is the same signed or unsigned, so the
             # multiply is unsigned: a signed one that overflows is undefined in
@@ -1590,6 +1601,12 @@ class Lifter:
             else:
                 acc = {1: 'LO8(eax)', 2: 'LO16(eax)', 4: 'eax'}[size]
                 load = f"_a = {acc}; _b = {mem}(edi); edi += {step};"
+            # Like CMP, CMPS/SCAS set SF, OF, PF and AF at the element width.
+            # Keep the unshifted pair for the repetition test and borrow.
+            shift = 32 - 8 * size
+            pair = (f"_flag_a = _a << {shift}; _flag_b = _b << {shift}; " if shift
+                    else "_flag_a = _a; _flag_b = _b; ")
+            kind = f"FK_NARROW(FK_CMP, {shift})" if shift else "FK_CMP"
             if rep in ('rep', 'repe', 'repz'):
                 stop = '_a != _b'          # repeat while equal
             elif rep in ('repne', 'repnz'):
@@ -1603,8 +1620,9 @@ class Lifter:
             # returned the first node for any key.
             if stop is None:
                 lines.append(f"{{ uint32_t _a, _b; {load} "
-                             f"_flag_a = _a; _flag_b = _b; "
+                             f"{pair}"
                              f"_cf = (uint32_t)CMP_B(_a, _b); }} {comment}")
+                self._insn_flag_width = 8 * size
                 self._flag_state = ('cmp', "_flag_a, _flag_b")
             else:
                 # With ECX = 0 nothing is compared and the flags are left as
@@ -1613,8 +1631,8 @@ class Lifter:
                 # strstr falls out of its search loop on exactly that.
                 lines.append(f"if (ecx) {{ uint32_t _a = 0, _b = 0; "
                              f"while (ecx) {{ {load} ecx--; if ({stop}) break; }} "
-                             f"_flag_a = _a; _flag_b = _b; "
-                             f"_cf = (uint32_t)CMP_B(_a, _b); _flag_k = FK_CMP; }} {comment}")
+                             f"{pair}"
+                             f"_cf = (uint32_t)CMP_B(_a, _b); _flag_k = {kind}; }} {comment}")
                 self._flag_state = None
             self._flag_seq += 1
 

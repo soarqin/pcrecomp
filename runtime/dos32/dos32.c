@@ -256,6 +256,13 @@ static struct { uint32_t base, limit; uint8_t used; } sel[NSEL];
 
 static uint32_t sel_base(uint32_t s) { return sel[(s >> 3) & (NSEL - 1)].base; }
 
+int dos32_selector_limit(uint16_t selector, uint32_t* limit) {
+    unsigned i = selector >> 3;
+    if (i >= NSEL || !sel[i].used) return 0;
+    if (limit) *limit = sel[i].limit;
+    return 1;
+}
+
 static void sel_set(uint32_t s, uint32_t base, uint32_t limit) {
     s = (s >> 3) & (NSEL - 1);
     sel[s].base = base; sel[s].limit = limit; sel[s].used = 1;
@@ -936,11 +943,7 @@ static int alloc_handle(int fd) {
 }
 
 /* ---- registers for int handlers ---------------------------------------- */
-typedef struct {
-    uint32_t eax, ebx, ecx, edx, esi, edi, ebp, flags;
-    uint16_t ds, es;
-    int rm;     /* a real-mode call from DPMI 0300h: pointers are seg:off */
-} regs_t;
+typedef dos32_regs regs_t;
 
 #define AL(r) ((uint8_t)(r)->eax)
 #define AH(r) ((uint8_t)((r)->eax >> 8))
@@ -1501,6 +1504,7 @@ static void int2f(regs_t* r) {
 }
 
 static void run_int(int n, regs_t* r) {
+    if (C->interrupt && C->interrupt(n, r)) return;
     if (C->log && n != 0x33 && n != 0x16 && !(n == 0x21 && (AH(r) == 0x2C || AH(r) == 0x2A))) LOG("dos32: int %02Xh ax=%04X bx=%04X cx=%04X dx=%04X (0x%08X)\n",
                                              n, AX(r), BX(r), CX(r), DX(r), g_cur_func);
     switch (n) {
@@ -1981,6 +1985,10 @@ int dos32_run(const dos32_config* cfg) {
     }
     R16(0x463) = 0x3D4;     /* BIOS: CRTC base */
     R8(0x449) = 3;          /* BIOS: video mode */
+    R16(0x44A) = 80;        /* text columns, page size and last row */
+    R16(0x44C) = 4096;
+    R8(0x484) = 24;
+    R16(0x485) = 16;
 
     for (int i = 0; i < NFILES; i++) fh[i] = i <= 4 ? i : -1;
     snprintf(cwd, sizeof cwd, "%s", cfg->cwd);

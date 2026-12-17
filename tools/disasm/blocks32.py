@@ -1,0 +1,70 @@
+"""Basic-block discovery for a relocated flat x86 image.
+
+An indirect call, jump or computed return needs its possible destinations in
+roots. The image owner knows its callbacks, interrupt stubs and switch tables.
+A call ends a block and the return address is always dispatchable.
+"""
+
+from capstone import Cs, CS_ARCH_X86, CS_MODE_32
+
+if __package__:
+    from .disasm32 import Instruction, decode
+else:
+    from disasm32 import Instruction, decode
+
+
+def discover(image, base, end, roots):
+    """Return {linear address: instructions} over [base, end), in address order."""
+    if not base < end <= base + len(image):
+        raise ValueError("Invalid code range")
+    md = Cs(CS_ARCH_X86, CS_MODE_32)
+    md.detail = True
+    code = memoryview(image)[: end - base]
+    starts = set(roots)
+    todo = sorted(starts, reverse=True)
+    seen = {}
+    while todo:
+        pc = todo.pop()
+        if pc in seen:
+            continue
+        if not base <= pc < end:
+            raise ValueError(f"Target outside code at {pc:08x}")
+        for j in decode(md, code[pc - base :], pc):
+            if j.address in seen:
+                starts.add(j.address)  # overlapping paths rejoin here
+                break
+            mnemonic = j.mnemonic
+            # Capstone retains the prediction hint on REP RET and the MPX
+            # prefix on a branch. Both still terminate the block.
+            if mnemonic in ("repz ret", "repe ret", "rep ret") or mnemonic.startswith("bnd "):
+                mnemonic = mnemonic.split()[-1]
+            i = Instruction(j.address, j.size, mnemonic, j.op_str, bytes(j.bytes), j.operands)
+            if i.mnemonic in ("lcall", "ljmp", "iret", "iretw"):
+                raise ValueError(f"Non-flat transfer at {i}")
+            seen[i.address] = i
+            pc = i.end_address
+            if i.is_jump or i.is_call:
+                target = i.get_branch_target()
+                if target is not None and target not in starts:
+                    starts.add(target)
+                    todo.append(target)
+                if not i.is_uncond_jump:
+                    starts.add(pc)
+            if i.is_ret or i.is_uncond_jump or i.mnemonic == "iretd":
+                break
+        else:
+            raise ValueError(f"Decode failed at {pc:08x}")
+
+    # Split after the complete walk. Backward edges can add leaders inside
+    # already decoded runs. Follow instruction lengths even for overlapping
+    # encodings such as a MOV hidden in a TEST immediate.
+    blocks = {}
+    for pc in sorted(starts):
+        block = blocks[pc] = []
+        while True:
+            i = seen[pc]
+            block.append(i)
+            pc = i.end_address
+            if i.is_terminator or i.is_call or i.mnemonic == "iretd" or pc in starts:
+                break
+    return blocks

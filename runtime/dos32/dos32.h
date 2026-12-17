@@ -27,6 +27,16 @@ extern "C" {
 #define DOS32_MAX_MODULES 16
 typedef struct { uint32_t vbase, size; const uint8_t* bytes; } dos32_module;
 
+/* An optional interrupt service runs for direct interrupts and DPMI real-mode
+ * calls alike. Return nonzero to supply the result, zero for the usual host. */
+typedef struct {
+    uint32_t eax, ebx, ecx, edx, esi, edi, ebp, flags;
+    uint16_t ds, es;
+    int rm;     /* real-mode pointers use segment:offset */
+} dos32_regs;
+
+int dos32_selector_limit(uint16_t selector, uint32_t* limit);
+
 typedef struct {
     const char* root;      /* host folder that is drive C: */
     const char* overlay;   /* optional: a folder laid over root for files opened
@@ -44,6 +54,7 @@ typedef struct {
     uint32_t dispatch_count;
     const dos32_module* modules;   /* optional, see dos32_module */
     int module_count;
+    int (*interrupt)(int vector, dos32_regs* regs);
 } dos32_config;
 
 /* Map guest memory, load the image, and run the program to its exit on the

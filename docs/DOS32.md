@@ -18,6 +18,30 @@ MAIN.EXE (MZ + LE)
 The relocated image goes into the build as data (the game's `run_lift.py`
 writes it next to the lifted C), and `dos32_run` copies it into guest memory.
 
+## Flat basic blocks
+
+For a single executable object, pass the relocated bytes, linear base, exclusive
+code end and entry points to `tools/disasm/blocks32.discover`. Include indirect
+targets from the loader, jump tables, interrupt vectors and callbacks. The result
+maps each linear start to its instructions, including a separate continuation
+after every call. The decoder follows direct branches and preserves overlapping
+instruction streams. It raises on an invalid target or incomplete decode.
+
+`tools/lift/step32.Step32().lift(block)` yields the C statements for one step.
+Place them in a function returning the next 32-bit EIP with a local
+`uint32_t next`. Keep the register, direction, arithmetic and FPU flag bindings
+from `recomp_types.h` live between steps. Calls push guest return addresses.
+CS and SS stay flat, including on far returns and IRETD. The host chooses the
+dispatcher, scheduling and return sentinel. Run `python tools/lift/test_step32.py`
+for a synthetic example.
+
+Set `dos32_config.interrupt` for custom DOS or device services. The hook sees
+the vector and a writable `dos32_regs`, including `rm` for simulated real-mode
+interrupts through DPMI. Return zero to fall through to the usual host or nonzero
+to use the registers as the result. `dos32_selector_limit` reports whether a
+descriptor exists and optionally copies its inclusive limit. See
+`runtime/dos32/test_interrupt.c` for a standalone guest.
+
 ## Windows and Linux
 
 `dos32.c` builds with clang-cl or MSVC on Windows and with gcc or clang on
