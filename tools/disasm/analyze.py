@@ -71,6 +71,28 @@ def load_mz_overlays(data, load_seg):
         at += (mz.img_size + 511) & ~511
 
 
+def link_overlay_stubs(image, start, count, *, bias_table, number_table):
+    """Yield (stub offset, overlay number, IP) for six-byte LINK INT 3Fh stubs.
+
+    All offsets are relative to the resident load image. The word after the
+    interrupt indexes two word tables. The second word is an entry offset
+    relative to the bias for that index. The caller assigns dispatch segments.
+    """
+    end = start + count * 6
+    if not 0 <= start <= end <= len(image):
+        raise ValueError('invalid LINK overlay stub range')
+    for at in range(start, end, 6):
+        if image[at:at + 2] != b'\xcd\x3f':
+            raise ValueError(f'expected INT 3Fh at {at:#x}')
+        index, off = struct.unpack_from('<HH', image, at + 2)
+        if (min(bias_table, number_table) < 0 or
+                max(bias_table, number_table) + 2 * index + 2 > len(image)):
+            raise ValueError(f'LINK overlay index {index} outside image at {at:#x}')
+        bias, = struct.unpack_from('<H', image, bias_table + 2 * index)
+        number, = struct.unpack_from('<H', image, number_table + 2 * index)
+        yield at, number, (off + bias) & 0xFFFF
+
+
 def _checked_sites(image, sites):
     for at in sites:
         if not 0 <= at <= len(image) - 2:

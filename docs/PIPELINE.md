@@ -256,7 +256,11 @@ For a chain of page-aligned MZ overlays, `analyze.load_mz_overlays(raw, base)`
 skips the resident image and yields each relocated image and its relocation
 sites. Each header must follow the preceding module at the next 512-byte
 boundary. The relocation factor can differ from the segment the port
-assigns for static dispatch. The port resolves its overlay manager's stubs.
+assigns for static dispatch. For six-byte Microsoft LINK interrupt stubs,
+`analyze.link_overlay_stubs(image, start, count, bias_table=..., number_table=...)`
+reads the resident image and yields the stub offset, overlay number and IP.
+Supply image-relative offsets for the stubs and the two word tables.
+The port maps each overlay number to its dispatch segment.
 For flat COM programs, `analyze.load_com(raw, base)` returns the same
 five fields as `load_mz`.
 It reserves a zeroed 256-byte PSP at the start of the image and assumes

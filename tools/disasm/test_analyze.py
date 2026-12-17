@@ -8,7 +8,7 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from analyze import Analyzer, load_com, load_mz, mz_far_pointers  # noqa: E402
+from analyze import Analyzer, link_overlay_stubs, load_com, load_mz, mz_far_pointers  # noqa: E402
 from analyze import load_mz_overlays, relocated_far_immediates, relocated_far_tables  # noqa: E402
 from analyze import mz_pushed_far_pointers  # noqa: E402
 from analyze import relocated_far_calls, relocated_far_pointers  # noqa: E402
@@ -198,6 +198,27 @@ def test_mz_overlays():
             raise AssertionError('malformed overlay')
 
 
+def test_link_overlay_stubs():
+    # Two entries share a table index. The intervening one wraps its IP.
+    image = (b'\x90\xcd\x3f\x01\0\x34\x12\xcd\x3f\0\0\xff\xff'
+             b'\xcd\x3f\x01\0\x08\0' + struct.pack('<4H', 2, 0x40, 7, 3))
+
+    def resolve(data, start=1, count=3, bias=19, number=23):
+        return list(link_overlay_stubs(data, start, count, bias_table=bias,
+                                       number_table=number))
+
+    assert resolve(image) == [(1, 3, 0x1274), (7, 7, 1), (13, 3, 0x48)]
+    assert resolve(image, count=0) == []
+    for args in ((image, -1), (image, 0), (image, 1, -1), (image[:18],),
+                 (image[:-1],), (image, 1, 1, -1), (image, 1, 1, 24)):
+        try:
+            resolve(*args)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('malformed LINK overlay stubs')
+
+
 def main():
     test_load_com()
     test_far_pointers()
@@ -207,6 +228,7 @@ def main():
     test_pushed_far_pointers()
     test_load_mz()
     test_mz_overlays()
+    test_link_overlay_stubs()
     # A 32-byte DOS header and 32-byte load module, matching the MZ size rules.
     analyzer = Analyzer(mz_image())
     assert analyzer.hdr_size == 32
