@@ -7,7 +7,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'disasm'))
 
-from blocks16 import bx_switch_targets, discover, stack_interrupt, writable_disp16, writable_far
+from blocks16 import bx_switch_targets, discover, discover_parts, stack_interrupt, writable_disp16, writable_far
 from step16 import host_far_call, lift_blocks, opcode_variants, staged_emu87, static_bx_jump
 
 
@@ -227,6 +227,18 @@ class Step(unittest.TestCase):
         self.assertLess(body.index('mem_read32'), body.index('cpu->es ='))
         self.assertIn('mem_read32_32(cpu, cpu->ds, ADDR32(cpu->esi))',
                       lift('67 c5 36 c3')[0x100, 0])
+
+    def test_independent_writes(self):
+        # The CS store in one image must not turn the second image's
+        # sign-extended immediate into a self-modified operand.
+        parts = [(0x100, bytes.fromhex('2e a2 0a00 b8 0000 33 c0 b9 0000 c3'), [(0x100, 0)]),
+                 (0x100, bytes(8) + bytes.fromhex('83 c0 7f c3'), [(0x100, 8)])]
+        for order in (parts, parts[::-1]):
+            code, heads = discover_parts('test', order)
+            bodies = {ip: body for _, ip, body in lift_blocks(code, heads, interrupt='trap')}
+            self.assertIn('mem_read16(cpu, cpu->cs, 0xA)', bodies[0])
+            self.assertNotIn('mem_read', bodies[8])
+            self.assertIn('0x7F', bodies[8])
 
     def test_writes(self):
         # A byte store to the high half changes the whole immediate.

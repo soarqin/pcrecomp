@@ -115,6 +115,7 @@ class Instruction:
     overlay_num: int = -1
     overlay_off: int = 0
     emu87_operand_ip: Optional[int] = None  # IP after CD nn, before inline operands
+    image_part: int = 0     # Independent load region within a blocks16 module
 
     def __repr__(self):
         parts = []

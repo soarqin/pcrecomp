@@ -189,13 +189,18 @@ def discover_parts(module, parts, *, noreturn_calls=(), **options):
     """
     noreturn_calls = frozenset(noreturn_calls)
     code, heads = {}, set()
-    for base, data, roots in parts:
+    for part, (base, data, roots) in enumerate(parts):
         extra, entries = discover(module, base, data, roots, noreturn_calls=noreturn_calls,
                                   **options)
         overlap = code.keys() & extra.keys()
         if overlap:
             cs, ip = min(overlap)
             raise ValueError(f'{module}: duplicate instruction at {cs:04x}:{ip:04x}')
+        # A CS store may hit data in this image and an immediate in a
+        # different image loaded later at the same address.
+        if part:
+            for inst in extra.values():
+                inst.image_part = part
         code.update(extra)
         heads.update(entries)
     return code, heads

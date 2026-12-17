@@ -15,14 +15,14 @@ _STRINGS = {op + size for op in ('movs', 'stos', 'lods', 'ins', 'outs', 'scas', 
 
 
 def _writes(code):
-    """Linear byte addresses written by direct MOVs into the code segment."""
-    sites = set()
+    """Linear addresses written by direct CS stores, per independent image."""
+    sites = {}
     for (cs, _), inst in code.items():
         op = inst.op1
         if (inst.mnemonic == 'mov' and op.type in (OpType.MEM, OpType.MOFFS)
                 and op.seg == 'cs' and not op.base and not op.index):
             at = cs * 16 + (op.disp & 0xFFFF)
-            sites.update(range(at, at + op.size))
+            sites.setdefault(inst.image_part, set()).update(range(at, at + op.size))
     return sites
 
 
@@ -214,8 +214,9 @@ def lift_blocks(code, heads, *, interrupt):
                 if end is not None:
                     lines.append(end)
                     break
-                if writes:
-                    lift16.patch_immediates(inst, writes, cs * 16)
+                sites = writes.get(inst.image_part)
+                if sites:
+                    lift16.patch_immediates(inst, sites, cs * 16)
                 lines.append(_ordinary(lift, inst))
             except ValueError as exc:
                 raise ValueError(f'{cs:04x}:{ip:04x}: {exc}') from exc
