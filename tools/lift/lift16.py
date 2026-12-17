@@ -411,9 +411,10 @@ class Lifter:
                            f'uint16_t _s = mem_read16(cpu, {seg}, (uint16_t)({off} + 4)); '
                            f'{_reg32(op1)} = _o; {sreg} = _s; }}', orig)
                 return
-            self._emit(f'{{ uint16_t _o = mem_read16(cpu, {seg}, {off}); '
-                       f'uint16_t _s = mem_read16(cpu, {seg}, (uint16_t)({off} + 2)); '
-                       f'{_reg16(op1)} = _o; {sreg} = _s; }}', orig)
+            # m16:16 is one contiguous operand even at offset FFFEh.
+            read = _acc('mem_read32', off)
+            self._emit(f'{{ uint32_t _p = {read}(cpu, {seg}, {off}); '
+                       f'{_reg16(op1)} = (uint16_t)_p; {sreg} = _p >> 16; }}', orig)
 
         elif m == 'cbw':
             self._emit('cpu->ax = (uint16_t)(int16_t)(int8_t)cpu->al;', orig)

@@ -219,6 +219,15 @@ class Step(unittest.TestCase):
         self.assertEqual(blocks[0x100, 0], 'cpu->ip=2; trap(cpu,16);')
         self.assertTrue(blocks[0x100, 2].endswith('cpu->flags=pop16(cpu);'))
 
+    def test_far_load_alias(self):
+        # Read the entire pointer before replacing either part of the address.
+        body = lift('36 c4 3d c3')[0x100, 0]
+        self.assertIn('mem_read32(cpu, cpu->ss, cpu->di)', body)
+        self.assertLess(body.index('mem_read32'), body.index('cpu->di ='))
+        self.assertLess(body.index('mem_read32'), body.index('cpu->es ='))
+        self.assertIn('mem_read32_32(cpu, cpu->ds, ADDR32(cpu->esi))',
+                      lift('67 c5 36 c3')[0x100, 0])
+
     def test_writes(self):
         # A byte store to the high half changes the whole immediate.
         body = lift('2e a2 0600 b9 0000 c3')[0x100, 0]

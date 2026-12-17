@@ -25,6 +25,37 @@
 
 static int failures;
 
+#ifdef RECOMP_MEM_HOOK
+static uint32_t next_address;
+
+static void check_order(uint32_t addr)
+{
+    if (addr != next_address++) {
+        printf("FAIL memory hook order at %X\n", addr);
+        failures++;
+    }
+}
+
+int recomp_mem_read8(CPU *cpu, uint32_t addr, uint8_t *out)
+{
+    (void)cpu;
+    (void)out;
+    check_order(addr);
+    return 0;
+}
+
+int recomp_mem_write8(CPU *cpu, uint32_t addr, uint8_t value)
+{
+    (void)cpu;
+    (void)value;
+    check_order(addr);
+    return 0;
+}
+#define EXPECT_ADDRESS(a) (next_address = (a))
+#else
+#define EXPECT_ADDRESS(a) ((void)0)
+#endif
+
 static void report(const char *what, const char *field, unsigned got, unsigned want)
 {
     if (got == want) return;
@@ -221,8 +252,29 @@ int main(void)
     bcd_aam(&cpu, 0);
     report("aam 0", "ax", cpu.ax, 0x1234);
 
+    /* A single operand can span FFFFh in the flat DOS memory model.
+     * Separate accesses, including stack pointer updates, still wrap. */
+    static uint8_t ram[MEM_SIZE];
+    cpu.mem = ram;
+    cpu.ss = 0x1000;
+    cpu.sp = 2;
+    ram[0x10000] = 0x55;
+    EXPECT_ADDRESS(0x1ffff);
+    mem_write16(&cpu, cpu.ss, 0xffff, 0xabcd);
+    report("word at ffff", "high byte", ram[0x20000], 0xab);
+    EXPECT_ADDRESS(0x1ffff);
+    report("word at ffff", "value", mem_read16(&cpu, cpu.ss, 0xffff), 0xabcd);
+    EXPECT_ADDRESS(0x1fffe);
+    push32(&cpu, 0x76543210);
+    report("push32", "sp", cpu.sp, 0xfffe);
+    report("push32", "high byte", ram[0x20001], 0x76);
+    report("push32", "segment start", ram[0x10000], 0x55);
+    EXPECT_ADDRESS(0x1fffe);
+    report("pop32", "value", pop32(&cpu), 0x76543210);
+    report("pop32", "sp", cpu.sp, 2);
+
     printf("%s: %u checks, %d failures\n", failures ? "FAILED" : "ok",
-           (unsigned)(sizeof BCD / sizeof BCD[0] * 2 + sizeof ALU / sizeof ALU[0] * 2 + 1),
+           (unsigned)(sizeof BCD / sizeof BCD[0] * 2 + sizeof ALU / sizeof ALU[0] * 2 + 8),
            failures);
     return failures != 0;
 }
