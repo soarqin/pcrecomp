@@ -3,7 +3,7 @@
 import unittest
 
 from blocks16 import ax_switch_count, bx_switch_targets, discover, near_table, near_tables
-from blocks16 import stack_interrupt, writable_far
+from blocks16 import discover_parts, stack_interrupt, writable_far
 from decode16 import Decoder
 
 
@@ -18,6 +18,30 @@ class Blocks(unittest.TestCase):
         self.assertEqual(heads, {(0x100, ip) for ip in (0, 1, 7, 9)} | {(0x101, 0)})
         self.assertEqual(code[0x101, 0].offset, 0x1010)
         self.assertEqual(code[0x101, 0].address, 0)
+
+    def test_independent_parts(self):
+        image = bytes.fromhex('90 cb')
+        parts = [(0x100, image, [(0x100, 0)]),
+                 (0x7100, image, [(0x7100, 1)]),
+                 (0x7100, b'\xc3', [(0x7100, 0)])]
+        code, heads = discover_parts('test', parts)
+        self.assertEqual(heads, {(0x100, 0), (0x7100, 0), (0x7100, 1)})
+        self.assertEqual(set(code), heads | {(0x100, 1)})
+        self.assertEqual(code[0x7100, 1].offset, 0x71001)
+        self.assertEqual(code[0x7100, 0].mnemonic, 'ret')
+        parts.append((0x100, b'\x00\xc3', [(0x100, 1)]))
+        with self.assertRaisesRegex(ValueError, 'duplicate instruction at 0100:0001'):
+            discover_parts('test', parts)
+
+    def test_part_bounds_and_options(self):
+        # Each call would fall through past the end of its own region.
+        parts = [(cs, bytes.fromhex('ff d0'), [(cs, 0)]) for cs in (0x100, 0x101)]
+        with self.assertRaisesRegex(ValueError, 'out-of-image target 0100:0002'):
+            discover_parts('test', parts)
+        calls = ((cs, 0) for cs in (0x100, 0x101))
+        code, heads = discover_parts('test', parts, noreturn_calls=calls)
+        self.assertEqual(set(code), heads)
+        self.assertEqual(heads, {(0x100, 0), (0x101, 0)})
 
     def test_table(self):
         data = bytes.fromhex('0100 ff 0300')

@@ -179,6 +179,28 @@ def _dos_exit(vector, previous, before):
             src.type == OpType.IMM16 and src.disp >> 8 in (0x31, 0x4C))
 
 
+def discover_parts(module, parts, *, noreturn_calls=(), **options):
+    """Discover independent (base, data, heads) regions for one dispatcher.
+
+    A program can copy code to a distant segment or load routines from
+    separate files at different IPs within one segment. Follow edges only
+    within each image. Require unique instruction addresses across images,
+    since one CS:IP cannot select between two versions of the code.
+    """
+    noreturn_calls = frozenset(noreturn_calls)
+    code, heads = {}, set()
+    for base, data, roots in parts:
+        extra, entries = discover(module, base, data, roots, noreturn_calls=noreturn_calls,
+                                  **options)
+        overlap = code.keys() & extra.keys()
+        if overlap:
+            cs, ip = min(overlap)
+            raise ValueError(f'{module}: duplicate instruction at {cs:04x}:{ip:04x}')
+        code.update(extra)
+        heads.update(entries)
+    return code, heads
+
+
 def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn_calls=(),
              emu87_ints=None):
     """Return (instructions by CS:IP, block heads) for a DOS load image.
