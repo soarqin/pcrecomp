@@ -88,18 +88,21 @@ def ax_switch_count(data, base, inst):
         return None
     at = inst.offset - base * 16
     window = data[at - min(inst.address, 14):at]
-    guard = re.search(rb'\x3d(..)(?:\x77(.)|\x76\x03\xe9(..))'
+    # CMP AX,imm8 sign-extends its operand. Negative immediates would
+    # require more than a full segment of word entries for unsigned JA.
+    guard = re.search(rb'(?:\x3d(..)|\x83\xf8([\x00-\x7f]))(?:\x77(.)|\x76\x03\xe9(..))'
                       rb'(\xd1\xe0|\x03\xc0|\x01\xc0|\x03\xc2)\x93\Z',
                       window, re.DOTALL)
     if guard:
+        word, byte, short, near, scale = guard.groups()
         # ADD AX,DX only doubles AX if MOV AX,DX directly precedes the guard.
-        if guard[4] == b'\x03\xc2' and not window[:guard.start()].endswith(b'\x8b\xc2'):
+        if scale == b'\x03\xc2' and not window[:guard.start()].endswith(b'\x8b\xc2'):
             return None
         # The default branch must bypass the scale, XCHG and the indexed jump.
-        skip = int.from_bytes(guard[2] or guard[3], 'little', signed=True)
+        skip = int.from_bytes(short or near, 'little', signed=True)
         if 0 <= skip < 3 + inst.length:
             return None
-        count = int.from_bytes(guard[1], 'little') + 1
+        count = int.from_bytes(word or byte, 'little') + 1
     else:
         count = _shifted_ax_count(window, inst)
         if count is None:

@@ -111,6 +111,14 @@ class Blocks(unittest.TestCase):
             return ax_switch_count(data, 0x100, decoder.decode_one())
 
         self.assertEqual(count('3d 0a01 76 03 e9 0004'), 267)
+        self.assertEqual(count('83f8 07 76 03 e9 2000', scale='03c0'), 8)
+        self.assertEqual(count('83f8 00 77 20'), 1)
+        self.assertEqual(count('83f8 7f 77 20'), 128)
+        self.assertIsNone(count('83f8 80 77 20'))  # sign-extends to 0xff80
+        self.assertIsNone(count('83f8 ff 77 20'))
+        self.assertIsNone(count('83fb 07 77 20'))  # CMP BX
+        self.assertIsNone(count('83f8 07 77 07'))  # default inside JMP
+        self.assertIsNone(count('83f8 07 77 20', start=1))
         for add in ('03c0', '01c0'):
             self.assertEqual(count('3d 0900 77 20', scale=add), 10)
         self.assertEqual(count('8bc2 3d 0600 76 03 e9 2000', scale='03c2'), 7)

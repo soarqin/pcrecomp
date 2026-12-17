@@ -320,7 +320,9 @@ Use the `indirect` callback for computed targets. For a compiler switch
 that checks AX and jumps through CS:[BX+disp], call
 `blocks16.ax_switch_count(image, base, inst)` inside the callback. It
 returns an entry count for the recognized guard sequence or `None` for
-an unknown pattern. The index may use SHL AX,1 or ADD AX,AX. ADD AX,DX
+an unknown pattern. For a doubled index, the comparison accepts both
+the accumulator form of CMP AX,imm16 and the sign-extended CMP AX,imm8
+form with a maximum from 0 to 127. The index may use SHL AX,1 or ADD AX,AX. ADD AX,DX
 requires MOV AX,DX immediately before the comparison. For a shifted index,
 the helper also recognizes TEST AL followed by JNZ, MOV CL,n, SHR AX,CL,
 CMP AX,max, JA and XCHG AX,BX. The mask must test the low n+1 bits and
