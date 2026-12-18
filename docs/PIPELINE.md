@@ -386,11 +386,25 @@ with no branch into the middle. The lifter compiles each sequence and emits
 a switch reading the current bytes from CS. Unknown values call the host's
 `bad_opcode(CPU *)` with IP set to the slot.
 
+For software floating point on a machine without an x87, a replacement
+hook can return `step16.msem87_probe(image, base, inst)` at a known
+MSEM87 FNINIT probe. It checks the control-word slot, delay loops and
+failed comparison path, preserving the stack scratch word and CMP flags.
+The slot must be ordinary RAM separate from the stack. Unrecognized
+probes raise `ValueError`.
+
 The driver supplies `emit_case`. Give each body its own C scope with a
 `CPU *cpu` from `runtime/recomp16/cpu.h`, then dispatch again at the new
 CS:IP. The named interrupt handler receives the CPU and vector. Calls
 push real guest return addresses. Direct MOV stores through CS mark
 writable immediates. Other self-modifying code needs explicit handling.
+
+To deliver an interrupt to a guest handler, call
+`cpu_interrupt16(cpu, vector, resume_ip)`. It pushes FLAGS with bit 1 set,
+the current CS and the supplied IP, clears IF and TF, and loads the
+target from the real-mode vector table. Use `cpu->ip` for the return IP
+set by the lifter, including for inline 8087 operands. The host decides
+which vectors to deliver and when to dispatch the handler.
 
 ### Differential test (`tools/lift/difftest.py`)
 

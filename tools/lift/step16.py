@@ -5,6 +5,8 @@ the dispatcher. The caller owns dispatch, interrupt handling and image layout.
 """
 # Copyright (c) 2026 DOS Ports contributors. MIT license, see LICENSE.
 
+import re
+
 from blocks16 import RETURNS, TRANSFERS, LOOPS, conditional, is_bx_jump
 from decode16 import Decoder, OpType
 import lift16
@@ -122,6 +124,37 @@ def static_bx_jump(inst, targets, *, invalid):
     inst.mnemonic = 'patch'
     inst.body = (f'static const uint16_t table[]={{{values}}}; '
                  f'if(cpu->bx>={2 * len(targets)}) {invalid}(cpu); cpu->ip=table[cpu->bx/2];')
+
+
+def msem87_probe(data, base, inst):
+    """Fold a known MSEM87 control-word probe on a machine without an x87.
+
+    FNINIT and FNSTCW have no effect. The caller selects the probe entry
+    and guarantees ordinary scratch memory disjoint from the stack.
+    Resume after the failed JNE / JE pair, before the fallback XOR.
+    """
+    at = inst.offset - base * 16
+    wait = rb'\x51\xb9..\xe2\xfe\x59'  # PUSH CX / MOV CX,n / LOOP $ / POP CX
+    probe = (rb'\xdb\xe3' + wait + rb'(?:\x33\xc0|\x31\xc0)\xa3(?P<slot>..)'
+             rb'\xd9\x3e(?P=slot)' + wait + rb'\x81\x26(?P=slot)..'
+             rb'\x81\x3e(?P=slot)(?P<expected>..)\x75(?P<skip>.)')
+    window = data[at:at + min(0x100, 0x10000 - inst.address)]
+    match = re.match(probe, window, re.DOTALL)
+    if at < 0 or inst.raw != b'\xdb\xe3' or not match:
+        raise ValueError(f'expected MSEM87 probe at {inst.address:04x}')
+    slot = int.from_bytes(match['slot'], 'little')
+    expected = int.from_bytes(match['expected'], 'little')
+    skip = match['skip'][0]
+    length = match.end() + skip + 2
+    if (not expected or skip > 0x7f or window[length - 2:length] != b'\x74\x02' or
+            window[length:length + 2] not in (b'\x33\xc0', b'\x31\xc0')):
+        raise ValueError(f'unsupported MSEM87 branch at {inst.address:04x}')
+    # Both delay loops leave a copy of CX below SP. Preserve the stores
+    # and the flags of the CMP that bypassed the hardware-only test.
+    delay = 'push16(cpu,cpu->cx);cpu->cx=pop16(cpu);'
+    resume = (inst.address + length) & 0xffff
+    return length, (f'{delay}cpu->ax=0;mem_write16(cpu,cpu->ds,{slot},0);'
+                    f'{delay}flags_cmp16(cpu,0,{expected});cpu->ip={resume};')
 
 
 def staged_emu87(inst, seg, ret_ip, *, interrupt):

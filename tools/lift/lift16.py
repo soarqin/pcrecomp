@@ -443,14 +443,13 @@ class Lifter:
                 self._emit(_write(op1, 'pop16(cpu)'), orig)
 
         elif m == 'pushf':
-            # bit 1 of FLAGS is reserved and always reads 1; the helpers never set it
-            self._emit('push16(cpu, (uint16_t)(cpu->flags | 0x0002));', orig)
+            self._emit('push16(cpu, cpu_flags16(cpu));', orig)
 
         elif m == 'popf':
             self._emit('cpu->flags = pop16(cpu);', orig)
 
         elif m == 'pushfd':
-            self._emit('push32(cpu, cpu->flags);', orig)
+            self._emit('push32(cpu, cpu_flags16(cpu));', orig)
 
         elif m == 'popfd':
             self._emit('cpu->flags = (uint16_t)pop32(cpu);', orig)

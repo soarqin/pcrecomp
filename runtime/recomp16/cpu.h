@@ -242,6 +242,26 @@ static inline uint32_t pop32(CPU *cpu)
     return val;
 }
 
+/* The internal mask need not store the fixed bit, but every FLAGS image
+ * visible on the guest stack has bit 1 set. */
+static inline uint16_t cpu_flags16(const CPU *cpu)
+{
+    return cpu->flags | 0x0002;
+}
+
+/* Transfer to a real-mode guest vector. The caller supplies the return
+ * IP, which can point into the instruction for inline 8087 operands. */
+static inline void cpu_interrupt16(CPU *cpu, uint8_t vector, uint16_t resume)
+{
+    push16(cpu, cpu_flags16(cpu));
+    cpu->flags &= ~(FLAG_IF | FLAG_TF);
+    push16(cpu, cpu->cs);
+    push16(cpu, resume);
+    uint32_t target = mem_read32(cpu, 0, vector * 4);
+    cpu->ip = (uint16_t)target;
+    cpu->cs = (uint16_t)(target >> 16);
+}
+
 /* ---------- Flags computation ---------- */
 
 /* Parity lookup table (1 if even number of set bits in low byte) */

@@ -8,7 +8,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'disasm'))
 
 from blocks16 import bx_switch_targets, discover, discover_parts, stack_interrupt, writable_disp16, writable_far
-from step16 import host_far_call, lift_blocks, opcode_variants, staged_emu87, static_bx_jump
+from step16 import host_far_call, lift_blocks, msem87_probe, opcode_variants, staged_emu87, static_bx_jump
 
 
 def lift(hex_bytes, **kwargs):
@@ -190,6 +190,31 @@ class Step(unittest.TestCase):
         self.assertNotIn('trap', blocks[0x100, 10])
         self.assertIn('trap(cpu,61)', lift('cd 3d c3')[0x100, 0])
 
+    def test_msem87_probe(self):
+        wait = '51 b9 0700 e2fe 59 '
+        raw = ('dbe3 ' + wait + '31c0 a3 3412 d93e 3412 ' + wait +
+               '8126 3412 ff0f 813e 3412 7f03 7503 909090 7402 33c0 c3')
+
+        def probe(text):
+            image = bytes(16) + bytes.fromhex('90 ' + text)
+
+            def replace(cs, inst):
+                if inst.address == 1:
+                    return msem87_probe(image, 0x100, inst)
+
+            code, heads = discover('test', 0x100, image, [(0x101, 0)], replace=replace)
+            return {ip: body for _, ip, body in lift_blocks(code, heads, interrupt='trap')}
+
+        blocks = probe(raw)
+        self.assertEqual(set(blocks), {0, 45})
+        self.assertEqual(blocks[0].count('push16(cpu,cpu->cx);cpu->cx=pop16(cpu);'), 2)
+        self.assertIn('cpu->ax=0;mem_write16(cpu,cpu->ds,4660,0);', blocks[0])
+        self.assertTrue(blocks[0].endswith('flags_cmp16(cpu,0,895);cpu->ip=45;'))
+        for old, new in [('d93e 3412', 'd93e 3413'), ('7f03', '0000'), ('7503', '75ff'),
+                         ('7402', '7502'), ('e2fe', 'e2fd'), ('dbe3', '9090'), ('33c0', '9090')]:
+            with self.assertRaisesRegex(ValueError, 'MSEM87'):
+                probe(raw.replace(old, new))
+
     def test_staged_emu87(self):
         def replace(cs, inst):
             if inst.emu87_operand_ip is not None:
@@ -213,6 +238,11 @@ class Step(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '8087'):
                 lift(raw, emu87_ints=True, replace=lambda cs, inst: staged_emu87(
                     inst, seg, ip, interrupt='trap'))
+
+    def test_flags_images(self):
+        body = lift('9c 66 9c c3')[0x100, 0]
+        self.assertIn('push16(cpu, cpu_flags16(cpu));', body)
+        self.assertIn('push32(cpu, cpu_flags16(cpu));', body)
 
     def test_interrupt(self):
         blocks = lift('cd 10 cf')
