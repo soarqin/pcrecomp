@@ -113,6 +113,27 @@ def ax_switch_count(data, base, inst):
     return count
 
 
+def _direct_bx_count(data, base, inst):
+    """Recognize CMP BX,max / unsigned guard / SHL BX,1 before a BX jump."""
+    at = inst.offset - base * 16
+    window = data[at - min(inst.address, 13):at]
+    # JA default, or JBE over a near jump or a NOP-padded short jump.
+    # Negative sign-extended bounds cannot index a segment of word entries.
+    guard = re.search(rb'\x83\xfb([\x00-\x7f])(?:\x77(.)|\x76\x03\xe9(..)|'
+                      rb'\x76\x06\x90{3}\xeb(.)\x90)\xd1\xe3\Z', window, re.DOTALL)
+    if not guard:
+        return None
+    maximum, short, near, padded = guard.groups()
+    count = maximum[0] + 1
+    # The padded branch is relative to its trailing NOP, before the shift.
+    skip = int.from_bytes(short or near or padded, 'little', signed=True)
+    default = inst.address - (3 if padded else 2) + skip
+    table = inst.op1.disp & 0xffff
+    if not inst.address + inst.length <= default < 0x10000 or table <= default < table + 2 * count:
+        return None
+    return count
+
+
 def bx_switch_targets(data, base, cs, inst, *, default_count=None):
     """Read a CS:[BX+disp] jump table in index order for an indirect hook.
 
@@ -121,7 +142,7 @@ def bx_switch_targets(data, base, cs, inst, *, default_count=None):
     """
     if not is_bx_jump(inst):
         return ()
-    count = ax_switch_count(data, base, inst) or default_count
+    count = ax_switch_count(data, base, inst) or _direct_bx_count(data, base, inst) or default_count
     if count is None:
         return ()
     table = (cs, cs, inst.op1.disp & 0xFFFF, count)

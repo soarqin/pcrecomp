@@ -144,6 +144,31 @@ class Blocks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'outside image'):
             bx_switch_targets(data, 0x100, 0x100, inst, default_count=2)
 
+    def test_bx_guard(self):
+        def targets(guard, *, table=0x20, start=0):
+            prefix = bytes.fromhex(guard)
+            raw = prefix + bytes.fromhex('2effa7') + table.to_bytes(2, 'little')
+            data = raw.ljust(32, b'\x90') + bytes.fromhex('1200 1300')
+            decoder = Decoder(data[start:], base_offset=0x1000 + start)
+            decoder.pos = len(prefix) - start
+            return bx_switch_targets(data, 0x100, 0x100, decoder.decode_one())
+
+        both = ((0x100, 18), (0x100, 19))
+        for guard in ('83fb01 7707 d1e3', '83fb01 7603 e90700 d1e3',
+                      '83fb01 7606 909090 eb08 90 d1e3'):
+            self.assertEqual(targets(guard), both)
+        self.assertEqual(targets('83fb00 7707 d1e3'), both[:1])
+        self.assertEqual(targets('83fb01 7707 d1e3', start=1), ())
+        for guard in ('83fbff 7707 d1e3', '83fb80 7707 d1e3', '83f801 7707 d1e3',
+                      '83fb01 7706 d1e3', '83fb01 771b d1e3', '83fb01 7707 d1e0',
+                      '83fb01 7602 e90700 d1e3', '83fb01 7603 e90600 d1e3',
+                      '83fb01 7606 909090 eb07 90 d1e3'):
+            self.assertEqual(targets(guard), (), guard)
+        with self.assertRaisesRegex(ValueError, 'outside image'):
+            targets('83fb02 7707 d1e3')
+        with self.assertRaisesRegex(ValueError, 'outside image'):
+            targets('83fb01 7707 d1e3', table=0xfffe)
+
     def test_switch_guard(self):
         def count(guard, jump='2effa7 0002', start=0, scale='d1e0'):
             data = bytes.fromhex(guard + ' ' + scale + ' 93 ' + jump)
