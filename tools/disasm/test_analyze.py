@@ -109,6 +109,9 @@ def test_far_tables():
 
 
 def test_far_immediates():
+    image = bytes.fromhex('b9 3412 ba 7856 b8 0200 ba 0300 bb 0100 ba 0200')
+    assert list(relocated_far_immediates(image, [4, 10, 16], cx_dx=True)) == [
+        (4, 'cx_dx', (0x5678, 0x1234)), (10, 'ax_dx', (3, 2))]
     for raw, at, form in [
         ('68 7856 68 3412', 1, 'push'),
         ('b8 3412 ba 7856', 4, 'ax_dx'),

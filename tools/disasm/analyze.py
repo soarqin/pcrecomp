@@ -131,21 +131,24 @@ def relocated_far_tables(image, sites, start, end, *, min_count):
             yield first, tuple(targets)
 
 
-def relocated_far_immediates(image, sites):
+def relocated_far_immediates(image, sites, *, cx_dx=False):
     """Yield (relocation offset, form, (CS, IP)) for 16-bit pointer candidates.
 
     Match two PUSH immediates, MOV AX,off / MOV DX,seg, or adjacent MOV
     stores through the same disp8 addressing mode. The caller distinguishes
     callbacks from data pointers using the form and the program's layout.
+    Set cx_dx for compilers that also pass offsets in CX before MOV DX,seg.
     """
     for at in _checked_sites(image, sites):
         seg, = struct.unpack_from('<H', image, at)
         if at >= 1 and at + 5 <= len(image) and image[at - 1] == image[at + 2] == 0x68:
             off, = struct.unpack_from('<H', image, at + 3)
             yield at, 'push', (seg, off)
-        if at >= 4 and image[at - 4] == 0xB8 and image[at - 1] == 0xBA:
-            off, = struct.unpack_from('<H', image, at - 3)
-            yield at, 'ax_dx', (seg, off)
+        if at >= 4 and image[at - 1] == 0xBA:
+            mov = image[at - 4]
+            if mov == 0xB8 or (cx_dx and mov == 0xB9):
+                off, = struct.unpack_from('<H', image, at - 3)
+                yield at, 'ax_dx' if mov == 0xB8 else 'cx_dx', (seg, off)
         # C7 /0 [base+disp8],imm16. Both stores may carry a segment override.
         if at < 8 or image[at - 3] != 0xC7 or image[at - 2] & 0xF8 != 0x40:
             continue

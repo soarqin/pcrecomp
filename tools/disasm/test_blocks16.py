@@ -191,6 +191,16 @@ class Blocks(unittest.TestCase):
         self.assertIsNone(count(guard.replace('75 15', '75 85').replace('77 0c', '77 7c')))
         self.assertIsNone(count(guard.replace('75 15', '75 0c').replace('77 0c', '77 03')))
         self.assertIsNone(count('3d 0400 77 0c 93'))  # no proof of alignment
+        # AX can also be a byte offset without a shift. The jump starts
+        # at 000e and the table ends at 0019, the common default.
+        even = '90 90 90 90 a8 01 75 11 3d 0400 77 0c 93'
+        self.assertEqual(count(even), 3)
+        self.assertEqual(count(even, start=4, target='2effa7 0f00'), 3)
+        self.assertIsNone(count(even.replace('a8 01', 'a8 02')))
+        self.assertIsNone(count(even.replace('75 11', '75 10')))
+        self.assertIsNone(count(even.replace('0400', '0500')))
+        self.assertIsNone(count(even, start=5))
+        self.assertIsNone(count(even, target='2effa7 1400'))
         with self.assertRaisesRegex(ValueError, 'wraps'):
             count(guard, target='2effa7 fcff')
 

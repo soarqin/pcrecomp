@@ -47,19 +47,20 @@ def near_tables(data, base, tables):
         yield from near_table(image[start:start + 0x10000], cs, offset, *layout)
 
 
-def _shifted_ax_count(window, inst):
-    # TEST AL,mask / JNZ default / MOV CL,n / SHR AX,CL / CMP AX,max
-    # JA default / XCHG AX,BX. AX is already a byte offset after SHR.
-    match = re.fullmatch(rb'\xa8(.)\x75(.)\xb1(.)\xd3\xe8\x3d(..)\x77(.)\x93',
-                         window, re.DOTALL)
+def _aligned_ax_count(window, inst):
+    # TEST AL,mask / JNZ default / [MOV CL,n / SHR AX,CL] / CMP AX,max
+    # JA default / XCHG AX,BX. AX is a byte offset at the comparison.
+    match = re.search(rb'\xa8(.)\x75(.)(?:\xb1([\x01-\x07])\xd3\xe8)?\x3d(..)\x77(.)\x93\Z',
+                      window, re.DOTALL)
     if not match:
         return None
-    mask, reject, shift, maximum, above = (int.from_bytes(x, 'little') for x in match.groups())
+    mask, reject, shift, maximum, above = (
+        int.from_bytes(x, 'little') for x in match.groups(b'\0'))
     # Reject the low n+1 bits so every accepted offset is word-aligned.
-    if not 1 <= shift <= 7 or mask != (2 << shift) - 1 or maximum & 1:
+    if mask != (2 << shift) - 1 or maximum & 1:
         return None
     # Both short branches must reach the same default beyond the jump.
-    if reject != above + 9 or reject > 0x7f or above < 1 + inst.length:
+    if match.end(2) + reject != match.end(5) + above or reject > 0x7f or above < 1 + inst.length:
         return None
     default = (inst.address - 1 + above) & 0xFFFF
     table = inst.op1.disp & 0xFFFF
@@ -81,7 +82,7 @@ def ax_switch_count(data, base, inst):
     For use in an indirect hook on known compiler output. The guard compares
     AX to the inclusive maximum and branches to the default case with JA
     or an inverted short JBE over a near JMP. Double AX with SHL or ADD
-    before XCHG AX,BX, or use a guarded SHR that leaves even offsets.
+    before XCHG AX,BX, or guard even byte offsets with TEST and optional SHR.
     Do not look behind the start of CS.
     """
     if not is_bx_jump(inst):
@@ -104,7 +105,7 @@ def ax_switch_count(data, base, inst):
             return None
         count = int.from_bytes(word or byte, 'little') + 1
     else:
-        count = _shifted_ax_count(window, inst)
+        count = _aligned_ax_count(window, inst)
         if count is None:
             return None
     if (inst.op1.disp & 0xFFFF) + count * 2 > 0x10000:
