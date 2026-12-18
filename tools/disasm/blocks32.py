@@ -13,6 +13,21 @@ else:
     from disasm32 import Instruction, decode
 
 
+def interrupt_stubs(image, base, start, stride=3):
+    """Validate and return the 256 INT n / RET entries of an int386 table."""
+    if stride < 3 or start < base:
+        raise ValueError("Invalid interrupt table")
+    entries = range(start, start + 256 * stride, stride)
+    for n, pc in enumerate(entries):
+        off = pc - base
+        stub = image[off:off + 3]
+        if n == 3 and stub == b"\xcc\x90\xc3":  # INT3 / NOP / RET
+            continue
+        if stub != bytes((0xCD, n, 0xC3)):
+            raise ValueError(f"Invalid INT {n:02x} stub at {pc:08x}")
+    return entries
+
+
 def discover(image, base, end, roots):
     """Return {linear address: instructions} over [base, end), in address order."""
     if not base < end <= base + len(image):

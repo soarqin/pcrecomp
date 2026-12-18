@@ -15,7 +15,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from le_parse import LEImage, code_pointers, to_pe  # noqa: E402
+from le_parse import LEImage, code_pointers, relocated_stores, to_pe  # noqa: E402
 
 PAGE = 0x1000
 
@@ -82,6 +82,14 @@ def main():
     check("data fixup applied", r32(0x410000) == 0x400010)
     check("code bytes kept", img[0] == 0xC3 and img[0x10] == 0xC3)
     check("table entries seed functions", code_pointers(objs, relocs, img, lo) == [0x400000, 0x400010])
+
+    stores = bytes.fromhex("c7 00 10004000 c7 84 88 00004100 20004000 b8 30004000")
+    sites = [{"at": lo + i, "target": struct.unpack_from("<I", stores, i)[0], "type": 7}
+             for i in (2, 9, 13, 18)]
+    check("relocated stores ignore displacement and register immediate",
+          list(relocated_stores(stores, lo, sites, lo, lo + len(stores))) ==
+          [(lo + 2, 0x400010), (lo + 13, 0x400020)])
+    check("store outside interval", not list(relocated_stores(stores, lo, sites, lo + 1, lo + 16)))
 
     pe = to_pe(img, lo, objs, relocs, le.entry(objs))
     e = struct.unpack_from("<I", pe, 0x3C)[0]

@@ -611,7 +611,11 @@ class Lifter:
         which also retires the `shift.by-zero` divergence the harness carried.
         """
         aligned = res if width >= 32 else f"((uint32_t)({res}) << {32 - width})"
-        return (f"if ({count}) {{ _flag_a = recomp_flags_pack({aligned}, _cf, 0, 0); "
+        packed = f"recomp_flags_pack({aligned}, _cf, 0, 0)"
+        if width < 32:
+            # SF and ZF use the aligned result, PF uses the original low byte.
+            packed = f"({packed} & ~4u) | (recomp_parity8((uint8_t)({res})) << 2)"
+        return (f"if ({count}) {{ _flag_a = {packed}; "
                 f"_flag_b = 0; _flag_k = FK_EFLAGS; }}")
 
     def _flag_capture(self, a, b, width=32):

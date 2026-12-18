@@ -13,8 +13,11 @@ else:
 
 
 class Step32(Lifter):
-    def __init__(self):
+    def __init__(self, *, idtr=None, flat_far=False):
         super().__init__(dos=True, precise_carry=True, precise_sbb=True)
+        # Optional flat guest (base, limit). Never query the host descriptor table.
+        self.idtr = idtr
+        self.flat_far = flat_far
         # A selector loaded by another block may still be in effect.
         self._seg_fn = True
 
@@ -55,6 +58,15 @@ class Step32(Lifter):
                     yield "recomp_set_if(_flag_a & 512);"
                 yield f"next = MEM32(esp); esp += {size}; return next;"
             elif i.is_call or i.is_uncond_jump:
+                if self.flat_far and _is_far_indirect(i) and 0x66 not in i.bytes[:i.bytes.index(0xff)]:
+                    # Like RETF, this assumes a flat code selector. Read the
+                    # offset before pushing either word of the return frame.
+                    yield f"next = MEM32({self._fmt_mem_addr(i.operands[0].mem)});"
+                    if i.is_call:
+                        yield "PUSH32(esp, _seg_cs);"
+                        yield f"PUSH32(esp, {i.end_address:#x}u);"
+                    yield "return next;"
+                    continue
                 if _is_far_indirect(i) or i.operands[0].size != 4:
                     raise ValueError(f"Non-flat transfer at {i}")
                 # Evaluate CALL [esp+disp] before changing the stack.
@@ -71,6 +83,47 @@ class Step32(Lifter):
                 yield "RECOMP_FLAGS_OUT(); RECOMP_REGS_OUT(); recomp_int(3);"
                 yield "RECOMP_REGS_IN(); RECOMP_FLAGS_IN();"
                 self._flag_state = None
+            elif m == "mov" and i.op_str.split(", ")[-1] in ("cr0", "cr2", "cr3"):
+                # Flat protected mode, no paging or pending page fault.
+                value = "0x11u" if i.op_str.endswith("cr0") else "0u"
+                yield self._fmt_write(i.operands[0], value) + ";"
+            elif m == "mov" and i.op_str.startswith("cr3, "):
+                # Reloading CR3 flushes the TLB. Flat memory has no TLB.
+                yield "(void)0;"
+            elif m == "fdisi8087_nop":
+                yield "(void)0;"
+            elif m in ("fnstenv", "fnsave", "frstor"):
+                # Default 32-bit protected-mode environment. As for FNSTSW,
+                # only the comparison and stack top are modelled. The flat
+                # runtime doesn't keep exception pointers or empty tags.
+                if 0x66 in i.bytes[:i.bytes.index(0xd9 if m == "fnstenv" else 0xdd)]:
+                    raise ValueError(f"16-bit FPU environment at {i}")
+                yield f"{{ uint32_t _env = {self._fmt_mem_addr(i.operands[0].mem)};"
+                if m == "frstor":
+                    yield "_fpu_cw = MEM16(_env);"
+                    yield "_fpu_cmp = 0x10000 | (MEM16(_env + 4) & 0x4700);"
+                    yield "_fp_top = -(int)((MEM16(_env + 4) >> 11) & 7);"
+                    yield "for (int _n = 0; _n < 8; ++_n) {"
+                    yield "    _st[_n] = fp_ld80((uint8_t*)ADDR(_env + 28 + 10 * _n));"
+                    yield "    g_st_i64[_n] = 0; }"
+                else:
+                    yield "MEM32(_env) = _fpu_cw;"
+                    yield "uint32_t _sw = _fpu_cmp >= 0x10000 ? (_fpu_cmp & 0x4700) :"
+                    yield "    _fpu_cmp == 2 ? 0x4500 : _fpu_cmp < 0 ? 0x100 : _fpu_cmp ? 0 : 0x4000;"
+                    yield "MEM32(_env + 4) = _sw | ((-_fp_top & 7) << 11);"
+                    yield "memset((void*)ADDR(_env + 8), 0, 20);"
+                    if m == "fnsave":
+                        yield "for (int _n = 0; _n < 8; ++_n)"
+                        yield "    fp_st80((uint8_t*)ADDR(_env + 28 + 10 * _n), _st[_n]);"
+                        yield "_fpu_cw = 0x37f; _fp_top = 0; _fpu_cmp = 1;"
+                    else:
+                        yield "_fpu_cw |= 63;"
+                yield "}"
+            elif m == "sidt" and self.idtr is not None:
+                base, limit = self.idtr
+                addr = self._fmt_mem_addr(i.operands[0].mem)
+                yield f"{{ uint32_t _addr = {addr};"
+                yield f"  MEM16(_addr) = {limit:#x}u; MEM32(_addr + 2) = {base:#x}u; }}"
             elif m in ("verr", "lsl"):
                 sel = self._fmt_read(i.operands[-1])
                 yield "{ uint32_t _limit;"

@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "disasm"))
 
-from blocks32 import discover
+from blocks32 import discover, interrupt_stubs
 from step32 import Step32
 
 
@@ -20,6 +20,18 @@ def emit(code):
 
 
 class Discovery(unittest.TestCase):
+    def test_interrupt_stubs(self):
+        for stride in (3, 4):
+            code = b"".join(bytes([0xcd, n, 0xc3, 0x90][:stride]) for n in range(256))
+            self.assertEqual(interrupt_stubs(code, 0x1000, 0x1000, stride)[-1],
+                             0x1000 + 255 * stride)
+            padded = code.replace(b"\xcd\x03\xc3", b"\xcc\x90\xc3")
+            self.assertEqual(len(interrupt_stubs(padded, 0x1000, 0x1000, stride)), 256)
+            with self.assertRaises(ValueError):
+                interrupt_stubs(code.replace(b"\xcd\x04", b"\xcc\x90"), 0x1000, 0x1000, stride)
+            with self.assertRaises(ValueError):
+                interrupt_stubs(code[:-2], 0x1000, 0x1000, stride)
+
     def test_split_backedge(self):
         blocks = decode("90 90 75 fd c3")
         self.assertEqual(list(blocks), [0x1000, 0x1001, 0x1004])
@@ -43,6 +55,40 @@ class Discovery(unittest.TestCase):
 
 
 class Step(unittest.TestCase):
+    def test_fpu_environment(self):
+        self.assertIn("_fpu_cw |= 63", emit("d9 30 c3"))
+        self.assertIn("fp_st80", emit("dd 30 c3"))
+        self.assertIn("fp_ld80", emit("dd 20 c3"))
+        with self.assertRaises(ValueError):
+            emit("66 d9 30 c3")
+
+    def test_narrow_shift_parity(self):
+        for code in ("d0 e0 c3", "66 d1 e0 c3"):
+            self.assertIn("recomp_parity8((uint8_t)", emit(code))
+
+    def test_flat_control_registers(self):
+        self.assertIn("eax = 0x11u", emit("0f 20 c0 c3"))
+        self.assertIn("eax = 0u", emit("0f 20 d0 c3"))
+        self.assertNotIn("unknown reg", emit("0f 20 d8 0f 22 d8 c3"))
+
+    def test_flat_far_transfer(self):
+        call = decode("ff 1c 24 c3")[0x1000]
+        with self.assertRaises(ValueError):
+            list(Step32().lift(call))
+        step = Step32(flat_far=True)
+        self.assertEqual(" ".join(step.lift(call)),
+                         "next = MEM32(esp); PUSH32(esp, _seg_cs); PUSH32(esp, 0x1003u); return next;")
+        jump = decode("ff 28")[0x1000]
+        self.assertEqual(" ".join(step.lift(jump)), "next = MEM32(DS_BASE + (eax)); return next;")
+
+    def test_guest_idtr(self):
+        block = decode("0f 01 0c 24 c3")[0x1000]
+        with self.assertRaises(ValueError):
+            list(Step32().lift(block))
+        body = " ".join(Step32(idtr=(0x12345678, 0x7ff)).lift(block))
+        self.assertIn("_addr = esp;", body)
+        self.assertIn("MEM16(_addr) = 0x7ffu; MEM32(_addr + 2) = 0x12345678u;", body)
+
     def test_indirect_call_uses_old_esp(self):
         self.assertEqual(
             emit("ff 14 24 c3"), "next = MEM32(esp); PUSH32(esp, 0x1003u); return next;"

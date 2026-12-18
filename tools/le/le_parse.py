@@ -251,6 +251,35 @@ def _plausible_code(img, lo, target, window=4096):
     return False
 
 
+def relocated_stores(img, lo, relocs, start, end):
+    """Yield (fixup site, target) for candidate MOV [mem], imm32 stores.
+
+    Some libraries build callback tables at runtime. Check that the fixup
+    names the immediate, not the destination displacement. The caller picks
+    the source interval and decides which stored values are code addresses.
+    """
+    from capstone import Cs, CS_ARCH_X86, CS_MODE_32
+    from capstone.x86 import X86_OP_MEM
+
+    if not lo <= start <= end <= lo + len(img):
+        raise ValueError("Invalid store interval")
+    md = Cs(CS_ARCH_X86, CS_MODE_32)
+    md.detail = True
+    for r in relocs:
+        at = r["at"]
+        if r["type"] != SRC_OFF32 or not start <= at <= end - 4:
+            continue
+        # C7 /0, optional SIB, and up to four displacement bytes.
+        for pc in range(at - 2, max(start, at - 7) - 1, -1):
+            if img[pc - lo] != 0xC7:
+                continue
+            ins = next(md.disasm(bytes(img[pc - lo:at - lo + 4]), pc, count=1), None)
+            if (ins and ins.mnemonic == "mov" and ins.operands[0].type == X86_OP_MEM
+                    and ins.imm_size == 4 and pc + ins.imm_offset == at):
+                yield at, r["target"]
+                break
+
+
 def code_pointers(objs, relocs, img=None, lo=0):
     """32-bit offset fixups whose target is in an executable object.
 
