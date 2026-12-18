@@ -15,7 +15,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from le_parse import LEImage, code_pointers, relocated_stores, to_pe  # noqa: E402
+from le_parse import LEImage, code_pointers, relocated_immediates, relocated_stores, to_pe  # noqa: E402
 
 PAGE = 0x1000
 
@@ -90,6 +90,24 @@ def main():
           list(relocated_stores(stores, lo, sites, lo, lo + len(stores))) ==
           [(lo + 2, 0x400010), (lo + 13, 0x400020)])
     check("store outside interval", not list(relocated_stores(stores, lo, sites, lo + 1, lo + 16)))
+
+    code = bytes.fromhex("68 10004000 b8 20004000 bf 30004000 a1 40004000 68 50004000")
+    sites = [{"at": lo + i, "target": struct.unpack_from("<I", code, i)[0], "type": 7}
+             for i in (1, 6, 11, 16, 21)]
+    sites[-1]["type"] = 8  # Relative, even though the preceding byte matches.
+    check("push and register immediates only",
+          list(relocated_immediates(code, lo, sites, lo, lo + len(code))) ==
+          [(lo + 1, 0x400010), (lo + 6, 0x400020), (lo + 11, 0x400030)])
+    check("opcode and operand inside interval",
+          list(relocated_immediates(code, lo, sites, lo + 1, lo + 14)) == [(lo + 6, 0x400020)])
+    check("immediate at interval end",
+          list(relocated_immediates(code, lo, sites, lo + 10, lo + 15)) == [(lo + 11, 0x400030)])
+    try:
+        list(relocated_immediates(code, lo, sites, lo, lo + len(code) + 1))
+    except ValueError:
+        pass
+    else:
+        check("reject invalid immediate interval", False)
 
     pe = to_pe(img, lo, objs, relocs, le.entry(objs))
     e = struct.unpack_from("<I", pe, 0x3C)[0]

@@ -39,6 +39,16 @@ class Discovery(unittest.TestCase):
         audit("8d4000 00100000 0c100000")
         audit("8d4000 00100000")
         audit("0000")
+        for pad in ("", "90", "8bc0", "8d4000"):
+            audit(pad + " 00100000", unaligned=True)
+        with self.assertRaisesRegex(ValueError, "alignment"):
+            audit("90 00100000")
+        with self.assertRaisesRegex(ValueError, "alignment"):
+            audit("cc 00100000", unaligned=True)
+        with self.assertRaisesRegex(ValueError, "Missing switch target .*00001002"):
+            audit("90 01100000", unaligned=True)
+        with self.assertRaisesRegex(ValueError, "Unclassified"):
+            audit("8bc0", unaligned=True)
         audit("fe", skip={0x1001})
         audit("123456 00100000", table_starts={0x1001: 0x1004})
         with self.assertRaisesRegex(ValueError, "alignment"):
@@ -102,6 +112,26 @@ class Discovery(unittest.TestCase):
 
 
 class Step(unittest.TestCase):
+    def test_rotate_full_width_carry(self):
+        # ROL AH,8 and ROR AX,16 feed a subsequent RCL, even for a
+        # complete turn. RCL/RCR include CF as an extra bit.
+        for code in ("c0 c4 08", "66 c1 c8 10"):
+            result = emit(code + " d1 d6 c3").split("/*")[0]
+            self.assertIn("& 31)", result)
+            self.assertNotIn("%", result)
+            self.assertIn("_cf = _rb", result)
+        self.assertIn("% 9u", emit("c0 d4 09 c3"))
+        self.assertIn("% 17u", emit("66 c1 d8 11 c3"))
+
+    def test_fprem_status(self):
+        for code in ("d9 f8", "d9 f5"):
+            result = emit(code + " df e0 c3")
+            self.assertIn("remquo", result)
+            self.assertIn("(_q & 4) << 6", result)
+            self.assertIn("(_q & 2) << 13", result)
+            self.assertIn("(_q & 1) << 9", result)
+            self.assertEqual("--_q" in result, code == "d9 f8")
+
     def test_aam(self):
         self.assertIn("((_al / 10u) << 8) | (_al % 10u)", emit("d4 0a c3"))
         self.assertIn("FK_NARROW(FK_TEST, 24)", emit("d4 08 c3"))

@@ -251,6 +251,24 @@ def _plausible_code(img, lo, target, window=4096):
     return False
 
 
+def relocated_immediates(img, lo, relocs, start, end):
+    """Yield (fixup site, target) candidates for PUSH imm32 and MOV r32,imm32.
+
+    The opcode and the entire offset must be in [start, end). This is a
+    byte-pattern search, not an instruction boundary check. The caller
+    distinguishes callback arguments from data and other relocated values.
+    """
+    if not lo <= start <= end <= lo + len(img):
+        raise ValueError("Invalid immediate interval")
+    for r in relocs:
+        at = r["at"]
+        if r["type"] != SRC_OFF32 or not start < at <= end - 4:
+            continue
+        opcode = img[at - lo - 1]
+        if opcode == 0x68 or 0xB8 <= opcode <= 0xBF:
+            yield at, r["target"]
+
+
 def relocated_stores(img, lo, relocs, start, end):
     """Yield (fixup site, target) for candidate MOV [mem], imm32 stores.
 

@@ -31,10 +31,12 @@ def watcom_frames(image, base, end):
         yield base + match.start()
 
 
-def audit_switch_tables(image, base, end, blocks, *, skip=(), table_starts=None):
+def audit_switch_tables(image, base, end, blocks, *, skip=(), table_starts=None, unaligned=False):
     """Require gaps in [base, end) to be zero fill or inline switch tables.
 
-    Accept Watcom alignment NOPs before a dword-aligned table. For a table
+    Accept Watcom alignment NOPs before a dword-aligned table. With
+    unaligned=True, derive the padding from the gap length instead. This
+    accommodates code sections linked at arbitrary offsets. For a table
     with a known prefix, map the gap address to its first pointer in
     table_starts. Use skip for known non-table gap addresses. All addresses
     are linear, and every pointer must name a discovered block.
@@ -56,7 +58,8 @@ def audit_switch_tables(image, base, end, blocks, *, skip=(), table_starts=None)
         if address in table_starts:
             table = table_starts[address] - base
         else:
-            table = ((address + 3) & ~3) - base
+            # A vector ending at hi leaves at most three NOP bytes at lo.
+            table = lo + (hi - lo) % 4 if unaligned else ((address + 3) & ~3) - base
             if image[lo:table] not in (b"", b"\x90", b"\x8b\xc0", b"\x8d\x40\0"):
                 raise ValueError(f"Unexpected table alignment at {address:08x}")
         if not lo <= table < hi or (hi - table) % 4:

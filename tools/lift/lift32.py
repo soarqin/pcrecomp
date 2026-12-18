@@ -1346,9 +1346,12 @@ class Lifter:
                 w  = op_bits(ops[0])
                 wr = self._fmt_write(ops[0], '_rv')
                 mask = '0xFFFFFFFFu' if w == 32 else f'{(1 << w) - 1}u'
-                # Through-carry rotates are w+1 bits wide (the carry is the
-                # extra bit); the plain ones are w.
-                modulo = w + 1 if m in ('rcl', 'rcr') else w
+                # A full plain rotation refreshes CF even though the data
+                # returns unchanged. Only through-carry rotates can discard
+                # complete turns. All four mask the count to five bits.
+                count = f"(({b}) & 31)"
+                if m in ('rcl', 'rcr'):
+                    count += f" % {w + 1}u"
                 if m == 'rcr':
                     step = (f"uint32_t _rb = _rv & 1u; "
                             f"_rv = ((_rv >> 1) | (_cf << {w - 1})) & {mask}; _cf = _rb;")
@@ -1361,7 +1364,7 @@ class Lifter:
                 else:  # rol
                     step = (f"uint32_t _rb = (_rv >> {w - 1}) & 1u; "
                             f"_rv = ((_rv << 1) | _rb) & {mask}; _cf = _rb;")
-                lines.append(f"{{ uint32_t _rv = ({a}) & {mask}, _rn = (({b}) & 31) % {modulo}u; "
+                lines.append(f"{{ uint32_t _rv = ({a}) & {mask}, _rn = {count}; "
                              f"for (uint32_t _i=0;_i<_rn;_i++){{ {step} }} "
                              f"if (_rn) {{ _flag_a = recomp_eflags_setcf(_flag_k, _flag_a, _flag_b, _cf, _df); "
                              f"_flag_b = 0; _flag_k = FK_EFLAGS; }} {wr}; }} {comment}")
@@ -2226,11 +2229,16 @@ class Lifter:
             lines.append(f"{{ double _x = fp_pop(); _st[0] = atan2(_st[0], _x); }} {comment}")
 
         elif m == 'fprem' or m == 'fprem1':
-            # One fmod is the WHOLE reduction, so C2 ("incomplete, go again")
-            # must read clear: fnstsw builds the status word from _fpu_cmp,
-            # and 1 is the state whose word has C2 = 0. Code after fprem only
-            # tests C2; C0/C1/C3 hold quotient bits nothing here reads.
-            lines.append(f"_st[0] = fmod(_st[0], _st[1]); _fpu_cmp = 1; {comment}")
+            # remquo returns at least the three quotient bits required
+            # by C0, C3 and C1. Use magnitudes for the status word. FPREM
+            # truncates, so undo rounding up before publishing those bits.
+            lines.append("{ int _q = 0; double _x = _st[0], _y = _st[1];")
+            lines.append("  double _r = remquo(fabs(_x), fabs(_y), &_q);")
+            if m == 'fprem':
+                lines.append("  if (_r < 0) --_q; _st[0] = fmod(_x, _y);")
+            else:
+                lines.append("  _st[0] = signbit(_x) ? -_r : _r;")
+            lines.append(f"  _fpu_cmp = 0x10000 | ((_q & 4) << 6) | ((_q & 2) << 13) | ((_q & 1) << 9); }} {comment}")
 
         elif m == 'fscale':
             lines.append(f"_st[0] *= pow(2.0, (double)(int)_st[1]); {comment}")
