@@ -136,6 +136,18 @@ class Step(unittest.TestCase):
             with self.assertRaises(ValueError):
                 opcode_variants(0, choices, invalid='unknown')
 
+    def test_short_branch_variants(self):
+        _, body = opcode_variants(0xfffe, [bytes.fromhex(s) for s in
+                                         ('7405', 'ebfc', '9090')],
+                                  invalid='unknown', short_branches=True)
+        self.assertIn('cpu->ip=(cc_e(cpu))?5:0;', body)
+        self.assertIn('cpu->ip=65532;', body)
+        self.assertIn('cpu->ip=0;', body)
+        for raw in ('ebff', '75ff', '90eb00', 'e2fe'):
+            with self.assertRaises(ValueError):
+                opcode_variants(10, [bytes.fromhex(raw)], invalid='unknown',
+                                short_branches=True)
+
     def test_wide_opcode_variants(self):
         def replace(cs, inst):
             if inst.address == 1:

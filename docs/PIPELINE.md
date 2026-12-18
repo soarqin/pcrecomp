@@ -381,8 +381,10 @@ For an entire opcode that changes at runtime, return the result of
 from the replacement hook. Pass all allowed encodings as byte strings of
 the same length, from one to four bytes. Include segment prefixes in every
 encoding. Three-byte slots use a word and a byte read so the following
-byte stays untouched. These must be straight-line sequences
-with no branch into the middle. The lifter compiles each sequence and emits
+byte stays untouched. Use straight-line sequences with no branch into
+the middle. With `short_branches=True` a two-byte slot may also contain a
+single short JMP or Jcc. Supply each taken target as a discovery root.
+The lifter compiles each sequence and emits
 a switch reading the current bytes from CS. Unknown values call the host's
 `bad_opcode(CPU *)` with IP set to the slot.
 

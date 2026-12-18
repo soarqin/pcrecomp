@@ -189,12 +189,14 @@ def host_far_call(inst, handler):
     return inst.length, f'cpu->ip={resume}; {handler}(cpu);'
 
 
-def opcode_variants(ip, encodings, *, invalid):
+def opcode_variants(ip, encodings, *, invalid, short_branches=False):
     """Return a discover replacement for a mutable one- to four-byte code slot.
 
     Decode every allowed byte sequence now. At runtime select the lifted
     straight-line code by reading the slot in CS. The host supplies invalid(CPU *)
     for unexpected bytes. Only the slot start may be a branch target.
+    With short_branches, also accept a single short JMP or Jcc in a
+    two-byte slot. The caller supplies the taken targets to discover.
     """
     choices = tuple(dict.fromkeys(bytes(raw) for raw in encodings))
     if not choices or not 1 <= len(choices[0]) <= 4:
@@ -215,6 +217,16 @@ def opcode_variants(ip, encodings, *, invalid):
             raise ValueError('opcode variants must have the same length')
         decoder = Decoder(raw)
         lines.append(f'case 0x{int.from_bytes(raw, "little"):X}: {{')
+        if short_branches and width == 2 and (raw[0] == 0xeb or 0x70 <= raw[0] <= 0x7f):
+            inst = decoder.decode_one()
+            # The decoder sees the slot at offset zero. Rebase the signed
+            # relative destination to the guest IP, including wraparound.
+            inst.op1.disp = (ip + inst.op1.disp) & 0xffff
+            if inst.op1.disp == ip + 1:
+                raise ValueError('short branch enters opcode slot interior')
+            lines.append(_exit(inst, (ip + width) & 0xffff, None))
+            lines.append('break; }')
+            continue
         while decoder.pos < width:
             inst = decoder.decode_one()
             if (not inst or inst.mnemonic in ('db', '?', 'hlt', 'int', 'into') or
