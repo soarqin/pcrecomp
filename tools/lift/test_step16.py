@@ -7,7 +7,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'disasm'))
 
-from blocks16 import bx_switch_targets, discover, discover_parts, stack_interrupt, writable_disp16, writable_far
+from blocks16 import bx_switch_targets, discover, discover_parts, stack_interrupt, writable_disp16, writable_far, writable_rel16
 from step16 import host_far_call, lift_blocks, msem87_probe, opcode_patch, opcode_variants
 from step16 import staged_emu87, static_bx_jump
 
@@ -26,6 +26,16 @@ class Step(unittest.TestCase):
         body = lift('ff 1e 0001 c3')[0x100, 0]
         self.assertLess(body.index('mem_read32'), body.index('push16'))
         self.assertIn('cpu->cs=target>>16;', body)
+
+    def test_writable_near_transfers(self):
+        def replace(cs, inst):
+            if inst.address == 0:
+                writable_rel16(inst)
+
+        self.assertEqual(lift('2e e8 ff ff c3', replace=replace)[0x100, 0],
+                         'cpu->ip=(uint16_t)(4+mem_read16(cpu,cpu->cs,2));push16(cpu,4);')
+        self.assertEqual(lift('e9 00 00', replace=replace)[0x100, 0],
+                         'cpu->ip=(uint16_t)(3+mem_read16(cpu,cpu->cs,1));')
 
     def test_static_bx_jump(self):
         raw = '2effa7 0500 0c00 0b00 0c00 c3 cb'

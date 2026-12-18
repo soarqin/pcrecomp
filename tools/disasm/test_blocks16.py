@@ -3,7 +3,7 @@
 import unittest
 
 from blocks16 import ax_switch_count, bx_switch_targets, discover, near_table, near_tables
-from blocks16 import bx_switch_hook, discover_parts, stack_interrupt, writable_far
+from blocks16 import bx_switch_hook, discover_parts, stack_interrupt, writable_far, writable_rel16
 from decode16 import Decoder
 
 
@@ -11,6 +11,36 @@ class Blocks(unittest.TestCase):
     def decode(self, hex_bytes, roots=(0,), **kwargs):
         return discover('test', 0x100, bytes.fromhex(hex_bytes),
                         [(0x100, ip) for ip in roots], **kwargs)
+
+    def test_noreturn_interrupt(self):
+        # Both paths join before INT, one through MOV AL. No byte follows it.
+        code, heads = self.decode('74 02 b0 01 cd 80', noreturn_ints={0x80})
+        self.assertEqual(code[0x100, 4].mnemonic, 'int')
+        self.assertNotIn((0x100, 6), heads)
+        # The next byte remains reachable from an unrelated jump.
+        _, heads = self.decode('74 02 cd 80 c3', noreturn_ints={0x80})
+        self.assertIn((0x100, 4), heads)
+        _, heads = self.decode('cd 80 c3', noreturn_ints={0x81})
+        self.assertIn((0x100, 2), heads)
+
+    def test_writable_rel16(self):
+        def replace(cs, inst):
+            if inst.mnemonic in ('jmp', 'call'):
+                writable_rel16(inst)
+
+        def indirect(cs, inst, add):
+            add(cs, 4)
+
+        # Ignore an invalid static target but keep the return continuation.
+        _, heads = self.decode('e8 ff 7f c3 cb', replace=replace, indirect=indirect)
+        self.assertEqual(heads, {(0x100, ip) for ip in (0, 3, 4)})
+        # Do not infer a register thunk from the stale displacement.
+        _, heads = self.decode('bb ff 7f e8 01 00 c3 ff d3 c3', replace=replace,
+                               register_thunks=True)
+        self.assertEqual(heads, {(0x100, 0), (0x100, 6)})
+        for raw in ('eb 00', 'ff d3', '9a 00 00 00 00'):
+            with self.assertRaisesRegex(ValueError, 'rel16'):
+                self.decode(raw, replace=replace)
 
     def test_targets(self):
         # Call a second segment, then jump back into the first block.

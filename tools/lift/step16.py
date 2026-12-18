@@ -33,6 +33,8 @@ def _transfer(m, op, nxt):
     line = ''
     if op.type == OpType.FAR:
         target, seg = op.disp, op.far_seg
+    elif op.type == OpType.REL16 and op.disp_ip is not None:
+        target = f'(uint16_t)({nxt}+mem_read16(cpu,cpu->cs,{op.disp_ip}))'
     elif op.type in (OpType.REL8, OpType.REL16):
         target = op.disp
     elif far:

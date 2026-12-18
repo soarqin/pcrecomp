@@ -53,7 +53,7 @@ class Operand:
     size: int = 0          # Operand size in bytes (1 or 2)
     far_seg: int = 0       # Far pointer segment value
     scale: int = 1         # index multiplier: 2/4/8 only in 32-bit (67h) addressing
-    disp_ip: Optional[int] = None  # CS offset of a runtime-patched absolute disp16
+    disp_ip: Optional[int] = None  # CS offset of a runtime-patched disp16 or rel16
 
     def __repr__(self):
         if self.type == OpType.REG8:

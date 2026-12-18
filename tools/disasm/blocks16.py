@@ -188,6 +188,18 @@ def writable_disp16(inst):
     mem[0].disp_ip = inst.address + inst.length - 2
 
 
+def writable_rel16(inst):
+    """Mark a near CALL/JMP whose final rel16 is patched at runtime.
+
+    Supply possible destinations as roots or through the indirect hook.
+    The on-disk placeholder need not point into the image.
+    """
+    if (inst.mnemonic not in ('call', 'jmp') or inst.op32 or
+            inst.op1.type != OpType.REL16):
+        raise ValueError(f'expected direct rel16 transfer at {inst.address:04x}')
+    inst.op1.disp_ip = (inst.address + inst.length - 2) & 0xffff
+
+
 def writable_far(inst):
     """In a replace hook, read a patched 16:16 CALL/JMP target from CS at runtime."""
     if (inst.mnemonic not in ('call', 'jmp') or inst.op32 or
@@ -222,7 +234,7 @@ def _thunk_callback(data, base, cs, load, call, add):
             call.mnemonic != 'call' or call.op32):
         return
     op = call.op1
-    if op.type not in (OpType.FAR, OpType.REL16):
+    if op.type not in (OpType.FAR, OpType.REL16) or op.disp_ip is not None:
         return
     far = op.type == OpType.FAR
     seg = op.far_seg if far else cs
@@ -233,10 +245,10 @@ def _thunk_callback(data, base, cs, load, call, add):
         add(seg, load.op2.disp)
 
 
-def _dos_exit(vector, previous, before):
+def _interrupt_exits(vector, previous, before, noreturn_ints):
     if vector.type != OpType.IMM8:
         return False
-    if vector.disp == 0x20:
+    if vector.disp == 0x20 or vector.disp in noreturn_ints:
         return True
     # Setting the return code in AL preserves the function number in AH.
     if _mov_al(previous):
@@ -251,7 +263,7 @@ def _dos_exit(vector, previous, before):
             src.type == OpType.IMM16 and src.disp >> 8 in (0x31, 0x4C))
 
 
-def discover_parts(module, parts, *, noreturn_calls=(), **options):
+def discover_parts(module, parts, *, noreturn_calls=(), noreturn_ints=(), **options):
     """Discover independent (base, data, heads) regions for one dispatcher.
 
     A program can copy code to a distant segment or load routines from
@@ -260,10 +272,11 @@ def discover_parts(module, parts, *, noreturn_calls=(), **options):
     since one CS:IP cannot select between two versions of the code.
     """
     noreturn_calls = frozenset(noreturn_calls)
+    noreturn_ints = frozenset(noreturn_ints)
     code, heads = {}, set()
     for part, (base, data, roots) in enumerate(parts):
         extra, entries = discover(module, base, data, roots, noreturn_calls=noreturn_calls,
-                                  **options)
+                                  noreturn_ints=noreturn_ints, **options)
         overlap = code.keys() & extra.keys()
         if overlap:
             cs, ip = min(overlap)
@@ -279,7 +292,7 @@ def discover_parts(module, parts, *, noreturn_calls=(), **options):
 
 
 def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn_calls=(),
-             emu87_ints=None, register_thunks=False):
+             noreturn_ints=(), emu87_ints=None, register_thunks=False):
     """Return (instructions by CS:IP, block heads) for a DOS load image.
 
     module labels diagnostics. base is the segment at data[0]. Supply roots
@@ -287,10 +300,12 @@ def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn
     computed targets with add(cs, ip). replace(cs, inst) may return a pair
     (byte length, body) for a custom terminator that resumes after the span.
     A third item can supply additional target IPs in the same segment.
-    It can also rewrite inst in place with writable_far or stack_interrupt
+    It can also rewrite inst in place with writable_far, writable_rel16 or stack_interrupt
     and return None for normal discovery and lifting.
     noreturn_calls contains (CS, IP) call sites with no return edge. Keep
     the call itself and allow other paths to reach its following bytes.
+    noreturn_ints contains immediate interrupt vectors whose handlers never
+    resume at the following instruction. Preserve the INT for lifting.
     Set emu87_ints=True for a linked 8087 emulator. Its handler reads the
     inline operands at the saved IP and returns past them. INT 3Dh is WAIT.
     Enable register_thunks for immutable CALL r16 / RET[F] thunks whose
@@ -298,6 +313,7 @@ def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn
     """
     heads = set(heads)
     noreturn_calls = frozenset(noreturn_calls)
+    noreturn_ints = frozenset(noreturn_ints)
     pending = list(heads)
     decoders = {}
     code = {}
@@ -328,7 +344,8 @@ def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn
                     before, previous = previous, inst
                     ip = (ip + inst.length) & 0xFFFF
                     inst = code.get((cs, ip))
-                if inst and inst.mnemonic == 'int' and not _dos_exit(inst.op1, previous, before):
+                if (inst and inst.mnemonic == 'int' and
+                        not _interrupt_exits(inst.op1, previous, before, noreturn_ints)):
                     add(cs, (ip + inst.length) & 0xFFFF)
                 break
             decoder.pos = ip
@@ -359,7 +376,7 @@ def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn
                     _thunk_callback(data, base, cs, previous, inst, add)
                 if op.type == OpType.FAR:
                     add(op.far_seg, op.disp)
-                elif op.type in (OpType.REL8, OpType.REL16):
+                elif op.type in (OpType.REL8, OpType.REL16) and op.disp_ip is None:
                     add(cs, op.disp)
                 elif indirect:
                     indirect(cs, inst, add)
@@ -374,7 +391,7 @@ def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn
                 add(cs, nxt)
                 break
             if m == 'int':
-                if not _dos_exit(op, previous, before):
+                if not _interrupt_exits(op, previous, before, noreturn_ints):
                     add(cs, nxt)
                 break
             before, previous, ip = previous, inst, nxt
