@@ -198,6 +198,24 @@ def opcode_variants(ip, encodings, *, invalid, short_branches=False):
     With short_branches, also accept a single short JMP or Jcc in a
     two-byte slot. The caller supplies the taken targets to discover.
     """
+    width, body, _ = _variants(ip, encodings, invalid, short_branches)
+    return width, body
+
+
+def opcode_patch(inst, encodings, *, invalid, short_branches=False):
+    """Replace a mutable instruction and discover all of its short branches.
+
+    The first encoding must match the entire original instruction. For a
+    slot spanning multiple original instructions use opcode_variants.
+    """
+    encodings = tuple(encodings)
+    if not encodings or inst.raw != encodings[0]:
+        raise ValueError(f'unexpected original opcode at {inst.address:04x}')
+    return _variants(inst.address, encodings, invalid, short_branches)
+
+
+def _variants(ip, encodings, invalid, short_branches):
+    targets = []
     choices = tuple(dict.fromkeys(bytes(raw) for raw in encodings))
     if not choices or not 1 <= len(choices[0]) <= 4:
         raise ValueError('expected one to four bytes per opcode variant')
@@ -224,6 +242,7 @@ def opcode_variants(ip, encodings, *, invalid, short_branches=False):
             inst.op1.disp = (ip + inst.op1.disp) & 0xffff
             if inst.op1.disp == ip + 1:
                 raise ValueError('short branch enters opcode slot interior')
+            targets.append(inst.op1.disp)
             lines.append(_exit(inst, (ip + width) & 0xffff, None))
             lines.append('break; }')
             continue
@@ -236,7 +255,7 @@ def opcode_variants(ip, encodings, *, invalid, short_branches=False):
             lines.append(_ordinary(lift, inst))
         lines.append(f'cpu->ip={(ip + width) & 0xFFFF}; break; }}')
     lines.append(f'default: cpu->ip={ip}; {invalid}(cpu); }}')
-    return width, '\n'.join(lines)
+    return width, '\n'.join(lines), tuple(targets)
 
 
 def lift_blocks(code, heads, *, interrupt):

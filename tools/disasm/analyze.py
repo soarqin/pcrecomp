@@ -45,6 +45,18 @@ def load_mz(data, load_seg):
     return image, (ss + load_seg) & 0xFFFF, sp, (cs + load_seg) & 0xFFFF, ip
 
 
+def load_dos(data, load_seg, *, entry, com=False):
+    """Return (image, SS, SP) after checking the relocated (CS, IP).
+
+    Select COM explicitly. An MZ header can also occur in a .COM file,
+    and a flat image can start with the bytes 'MZ'.
+    """
+    image, ss, sp, cs, ip = (load_com if com else load_mz)(data, load_seg)
+    if (cs, ip) != entry:
+        raise ValueError(f'expected entry {entry[0]:04x}:{entry[1]:04x}, got {cs:04x}:{ip:04x}')
+    return image, ss, sp
+
+
 def _relocate(mz, load_seg, sites):
     image = bytearray(mz.data[mz.hdr_size:mz.img_size])
     if not image:
@@ -91,6 +103,44 @@ def link_overlay_stubs(image, start, count, *, bias_table, number_table):
         bias, = struct.unpack_from('<H', image, bias_table + 2 * index)
         number, = struct.unpack_from('<H', image, number_table + 2 * index)
         yield at, number, (off + bias) & 0xFFFF
+
+
+def link_mz_overlays(raw, base, image, overlay_seg, start, count, *,
+                     bias_table, number_table, on_overlay=None):
+    """Build a separate analysis image and stub roots for Microsoft LINK.
+
+    Keep the relocated resident image intact. Place overlays consecutively
+    from overlay_seg on paragraph boundaries, preserving their original
+    relocation factor. Call on_overlay(part, sites) for each relocated part
+    before replacing the INT 3Fh stubs with far jumps in the analysis copy.
+    Stub CS is the paragraph containing the first stub.
+    """
+    offset = (overlay_seg - base) * 16
+    if not 0 <= base <= overlay_seg <= 0xffff or offset < len(image):
+        raise ValueError('invalid LINK overlay placement')
+    body = bytearray(image)
+    body.extend(bytes(offset - len(body)))
+    segments = []
+    for part, sites in load_mz_overlays(raw, base):
+        seg = base + len(body) // 16
+        if seg > 0xffff:
+            raise ValueError('LINK overlay segment overflow')
+        if on_overlay is not None:
+            on_overlay(part, sites)
+        segments.append((seg, len(part)))
+        body.extend(part)
+        body.extend(bytes(-len(body) % 16))
+    roots = []
+    stubs = link_overlay_stubs(image, start, count, bias_table=bias_table, number_table=number_table)
+    for at, number, ip in stubs:
+        if not 1 <= number <= len(segments):
+            raise ValueError(f'invalid LINK overlay number {number} at {at:#x}')
+        seg, size = segments[number - 1]
+        if ip >= size:
+            raise ValueError(f'invalid LINK overlay target {number}:{ip:04x} at {at:#x}')
+        struct.pack_into('<BHH', body, at, 0xea, ip, seg)
+        roots.append((base + start // 16, at - (start & ~15)))
+    return body, roots
 
 
 def _checked_sites(image, sites):

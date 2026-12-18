@@ -27,6 +27,18 @@ maps each linear start to its instructions, including a separate continuation
 after every call. The decoder follows direct branches and preserves overlapping
 instruction streams. It raises on an invalid target or incomplete decode.
 
+For unoptimized Watcom code, add candidates from
+`blocks32.watcom_frames(image, base, end)` to the roots. Limit the search
+to a known range of procedures with stack frames. Use
+`blocks32.interrupt_stubs(image, base, start, stride=3)` for an int386
+table with 256 INT/RET stubs. Set the stride to four for padded stubs.
+
+After discovery, `blocks32.audit_switch_tables(image, base, end, blocks)`
+checks a region where only zero fill and aligned switch tables should remain
+between blocks. Each table entry must point to a block start. Pass
+`table_starts={gap_address: first_pointer}` for tables with a known prefix
+or `skip={gap_address}` for a known data gap. Use linear addresses throughout.
+
 `tools/lift/step32.Step32().lift(block)` yields the C statements for one step.
 Place them in a function returning the next 32-bit EIP with a local
 `uint32_t next`. Keep the register, direction, arithmetic and FPU flag bindings

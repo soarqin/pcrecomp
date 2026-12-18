@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from analyze import Analyzer, link_overlay_stubs, load_com, load_mz, mz_far_pointers  # noqa: E402
 from analyze import load_mz_overlays, relocated_far_immediates, relocated_far_tables  # noqa: E402
+from analyze import link_mz_overlays, load_dos  # noqa: E402
 from analyze import mz_pushed_far_pointers  # noqa: E402
 from analyze import relocated_far_calls, relocated_far_pointers  # noqa: E402
 
@@ -45,6 +46,18 @@ def test_load_com():
             assert 'COM' in str(exc)
         else:
             raise AssertionError(size)
+
+
+def test_load_dos():
+    assert load_dos(b'MZ', 1, com=True, entry=(1, 256)) == (bytes(256) + b'MZ', 1, 0xfffe)
+    assert load_dos(mz_image(), 2, entry=(2, 0)) == (bytes(32), 2, 0)
+    for entry in [(1, 0), (2, 1)]:
+        try:
+            load_dos(mz_image(), 2, entry=entry)
+        except ValueError as exc:
+            assert 'got 0002:0000' in str(exc)
+        else:
+            raise AssertionError(entry)
 
 
 def test_far_pointers():
@@ -222,8 +235,38 @@ def test_link_overlay_stubs():
             raise AssertionError('malformed LINK overlay stubs')
 
 
+def test_link_mz_overlays():
+    resident = bytearray(32)
+    resident[17:23] = bytes.fromhex('cd3f 0000 0100')
+    struct.pack_into('<HH', resident, 0, 2, 2)
+    first = mz_image(last_page=33, size=33) + bytes(479)
+    exe = mz_image().ljust(512, b'\0') + first + mz_image()
+    parts = []
+
+    def link(seg=0x30):
+        return link_mz_overlays(exe, 0x20, resident, seg, 17, 1, bias_table=0,
+                                number_table=2, on_overlay=lambda p, s: parts.append((p, s)))
+
+    body, roots = link()
+    assert parts == [(bytes(1), ()), (bytes(32), ())]
+    assert roots == [(0x21, 1)]
+    assert body[17:22] == bytes.fromhex('ea 0300 3100')
+    assert resident[17:19] == b'\xcd\x3f'
+    for seg, number, bias in [(0x21, 2, 2), (0xffff, 2, 2), (0x30, 0, 2),
+                              (0x30, 3, 2), (0x30, 1, 0), (0x30, 2, 31)]:
+        struct.pack_into('<HH', resident, 0, bias, number)
+        try:
+            link(seg)
+        except ValueError as exc:
+            assert 'LINK overlay' in str(exc)
+        else:
+            raise AssertionError((seg, number, bias))
+
+
 def main():
     test_load_com()
+    test_load_dos()
+    test_link_mz_overlays()
     test_far_pointers()
     test_unpacked_relocations()
     test_far_tables()

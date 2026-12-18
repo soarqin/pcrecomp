@@ -5,12 +5,65 @@ roots. The image owner knows its callbacks, interrupt stubs and switch tables.
 A call ends a block and the return address is always dispatchable.
 """
 
+import re
+import struct
+
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 
 if __package__:
     from .disasm32 import Instruction, decode
 else:
     from disasm32 import Instruction, decode
+
+
+def watcom_frames(image, base, end):
+    """Yield candidate Watcom procedure starts in [base, end).
+
+    Include saved registers before PUSH EBP / MOV EBP,ESP / SUB ESP,imm32.
+    Do not match a suffix of a different register save sequence. Restrict
+    this heuristic to known unoptimized code, not arbitrary data or libraries.
+    """
+    if not base <= end <= base + len(image):
+        raise ValueError("Invalid frame search range")
+    frames = re.compile(rb"(?<![\x50-\x57])[\x51-\x53\x56\x57]*\x55\x89\xe5\x81\xec.{4}", re.DOTALL)
+    for match in frames.finditer(image, 0, end - base):
+        yield base + match.start()
+
+
+def audit_switch_tables(image, base, end, blocks, *, skip=(), table_starts=None):
+    """Require gaps in [base, end) to be zero fill or inline switch tables.
+
+    Accept Watcom alignment NOPs before a dword-aligned table. For a table
+    with a known prefix, map the gap address to its first pointer in
+    table_starts. Use skip for known non-table gap addresses. All addresses
+    are linear, and every pointer must name a discovered block.
+    """
+    if not base <= end <= base + len(image):
+        raise ValueError("Invalid audit range")
+    covered = bytearray(end - base)
+    for address, block in blocks.items():
+        start = max(base, address)
+        stop = min(end, block[-1].end_address)
+        if start < stop:
+            covered[start - base:stop - base] = b"\1" * (stop - start)
+    table_starts = table_starts or {}
+    for gap in re.finditer(b"\0+", covered):
+        lo, hi = gap.span()
+        address = base + lo
+        if address in skip or not any(image[lo:hi]):
+            continue
+        if address in table_starts:
+            table = table_starts[address] - base
+        else:
+            table = ((address + 3) & ~3) - base
+            if image[lo:table] not in (b"", b"\x90", b"\x8b\xc0", b"\x8d\x40\0"):
+                raise ValueError(f"Unexpected table alignment at {address:08x}")
+        if not lo <= table < hi or (hi - table) % 4:
+            raise ValueError(f"Unclassified gap at {address:08x}")
+        for pos in range(table, hi, 4):
+            target, = struct.unpack_from("<I", image, pos)
+            if target not in blocks:
+                raise ValueError(f"Missing switch target {target:08x} at {base + pos:08x}")
 
 
 def interrupt_stubs(image, base, start, stride=3):

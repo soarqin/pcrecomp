@@ -8,7 +8,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'disasm'))
 
 from blocks16 import bx_switch_targets, discover, discover_parts, stack_interrupt, writable_disp16, writable_far
-from step16 import host_far_call, lift_blocks, msem87_probe, opcode_variants, staged_emu87, static_bx_jump
+from step16 import host_far_call, lift_blocks, msem87_probe, opcode_patch, opcode_variants
+from step16 import staged_emu87, static_bx_jump
 
 
 def lift(hex_bytes, **kwargs):
@@ -135,6 +136,22 @@ class Step(unittest.TestCase):
                         [b'\xcd\x21'], [b'\x75\xfe'], [b'\x66'], [b'\x90' * 5]):
             with self.assertRaises(ValueError):
                 opcode_variants(0, choices, invalid='unknown')
+
+    def test_opcode_patch_targets(self):
+        def replace(cs, inst):
+            if inst.address == 1:
+                return opcode_patch(inst, (b'\x74\x01', b'\xeb\xfd', b'\x90\x90'),
+                                    invalid='unknown', short_branches=True)
+
+        # Enter at IP 1. The alternate JMP goes back to IP 0, the original
+        # JE reaches IP 4 and the NOPs fall through to IP 3.
+        data = bytes.fromhex('c3 7401 c3 c3')
+        _, heads = discover('test', 0x100, data, [(0x100, 1)], replace=replace)
+        self.assertEqual(heads, {(0x100, ip) for ip in (0, 1, 3, 4)})
+        with self.assertRaisesRegex(ValueError, 'original opcode at 0001'):
+            lift('90 75 01 c3 c3', replace=replace)
+        with self.assertRaisesRegex(ValueError, 'out-of-image'):
+            lift('90 74 01 c3', replace=replace)
 
     def test_short_branch_variants(self):
         _, body = opcode_variants(0xfffe, [bytes.fromhex(s) for s in

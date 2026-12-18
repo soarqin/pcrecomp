@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "disasm"))
 
-from blocks32 import discover, interrupt_stubs
+from blocks32 import audit_switch_tables, discover, interrupt_stubs, watcom_frames
 from step32 import Step32
 
 
@@ -20,6 +20,39 @@ def emit(code):
 
 
 class Discovery(unittest.TestCase):
+    def test_watcom_frames(self):
+        frame = bytes.fromhex("55 89 e5 81 ec 00 01 00 00")
+        data = b"\x51\x56" + frame + b"\x50" + frame + frame
+        self.assertEqual(list(watcom_frames(data, 0x1000, 0x1000 + len(data))),
+                         [0x1000, 0x1015])
+        self.assertEqual(list(watcom_frames(data, 0x1000, 0x101d)), [0x1000])
+        with self.assertRaises(ValueError):
+            list(watcom_frames(data, 0x1000, 0x1020))
+
+    def test_switch_table_audit(self):
+        def audit(gap, **options):
+            data = b"\xc3" + bytes.fromhex(gap) + b"\x90\xc3"
+            end = 0x1000 + len(data)
+            blocks = discover(data, 0x1000, end, (0x1000, end - 2))
+            audit_switch_tables(data, 0x1000, end - 1, blocks, **options)
+
+        audit("8d4000 00100000 0c100000")
+        audit("8d4000 00100000")
+        audit("0000")
+        audit("fe", skip={0x1001})
+        audit("123456 00100000", table_starts={0x1001: 0x1004})
+        with self.assertRaisesRegex(ValueError, "alignment"):
+            audit("123456 00100000")
+        with self.assertRaisesRegex(ValueError, "Missing switch target .*00001004"):
+            audit("8d4000 01100000")
+        for gap in ("8d4000", "8d4000 001000"):
+            with self.assertRaisesRegex(ValueError, "Unclassified"):
+                audit(gap)
+        with self.assertRaisesRegex(ValueError, "Unclassified"):
+            audit("123456 00100000", table_starts={0x1001: 0x1000})
+        with self.assertRaisesRegex(ValueError, "Invalid audit range"):
+            audit_switch_tables(bytes(4), 0x1000, 0x1005, {})
+
     def test_interrupt_stubs(self):
         for stride in (3, 4):
             code = b"".join(bytes([0xcd, n, 0xc3, 0x90][:stride]) for n in range(256))

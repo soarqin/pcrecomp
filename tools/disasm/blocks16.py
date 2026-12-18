@@ -128,6 +128,27 @@ def bx_switch_targets(data, base, cs, inst, *, default_count=None):
     return tuple(near_tables(data, base, [table]))
 
 
+def bx_switch_hook(module, base, data, *, unguarded=None):
+    """Build a strict indirect hook for near JMPs through CS.
+
+    For known unguarded tables, unguarded(cs, delta) supplies a count or
+    None. delta is the signed distance from the table start to the JMP,
+    in bytes within CS. Ignore calls and jumps through other segments.
+    """
+    def indirect(cs, inst, add):
+        if inst.mnemonic != 'jmp' or inst.op1.seg != 'cs':
+            return
+        delta = inst.address - (inst.op1.disp & 0xffff)
+        count = unguarded(cs, delta) if unguarded else None
+        targets = bx_switch_targets(data, base, cs, inst, default_count=count)
+        if not targets:
+            raise ValueError(f'{module}: unknown switch at {cs:04x}:{inst.address:04x}')
+        for target in targets:
+            add(*target)
+
+    return indirect
+
+
 def writable_disp16(inst):
     """Mark a direct memory operand whose trailing disp16 is written at runtime."""
     ops = [op for op in (inst.op1, inst.op2, inst.op3) if op is not None]
@@ -237,6 +258,7 @@ def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn
     for handlers and address-taken code. indirect(cs, inst, add) can enqueue
     computed targets with add(cs, ip). replace(cs, inst) may return a pair
     (byte length, body) for a custom terminator that resumes after the span.
+    A third item can supply additional target IPs in the same segment.
     It can also rewrite inst in place with writable_far or stack_interrupt
     and return None for normal discovery and lifting.
     noreturn_calls contains (CS, IP) call sites with no return edge. Keep
@@ -288,7 +310,12 @@ def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn
             code[cs, ip] = inst
             patch = replace(cs, inst) if replace else None
             if patch is not None:
-                length, inst.body = patch
+                if len(patch) == 3:
+                    length, inst.body, targets = patch
+                    for target in targets:
+                        add(cs, target)
+                else:
+                    length, inst.body = patch
                 if length <= 0 or ip + length > len(decoder.data):
                     raise ValueError(f'{module}: invalid patch at {cs:04x}:{ip:04x}')
                 inst.length = length

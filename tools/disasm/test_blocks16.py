@@ -3,7 +3,7 @@
 import unittest
 
 from blocks16 import ax_switch_count, bx_switch_targets, discover, near_table, near_tables
-from blocks16 import discover_parts, stack_interrupt, writable_far
+from blocks16 import bx_switch_hook, discover_parts, stack_interrupt, writable_far
 from decode16 import Decoder
 
 
@@ -107,6 +107,26 @@ class Blocks(unittest.TestCase):
         code, heads = discover('test', 0x100, data, [(0x101, 0)], indirect=indirect)
         self.assertEqual(heads, {(0x101, ip) for ip in (0, 5, 17, 18, 19)})
         self.assertNotIn((0x101, 13), code)
+        hook = bx_switch_hook('test', 0x100, data)
+        self.assertEqual(discover('test', 0x100, data, [(0x101, 0)], indirect=hook)[1], heads)
+
+    def test_strict_switch_hook(self):
+        data = bytes(16) + bytes.fromhex('0200 c3 2effa7 0000')
+
+        def walk(raw, **kwargs):
+            hook = bx_switch_hook('test', 0x100, raw, **kwargs)
+            return discover('test', 0x100, raw, [(0x101, 3)], indirect=hook)[1]
+
+        def count(cs, delta):
+            return 1 if (cs, delta) == (0x101, 3) else None
+
+        self.assertEqual(walk(data, unguarded=count), {(0x101, 2), (0x101, 3)})
+        with self.assertRaisesRegex(ValueError, 'test: unknown switch at 0101:0003'):
+            walk(data)
+        for tail in ('ffa7 0000', '2eff97 0000 c3'):
+            self.assertNotIn((0x101, 2), walk(data[:19] + bytes.fromhex(tail), unguarded=count))
+        with self.assertRaisesRegex(ValueError, 'unknown switch'):
+            walk(data[:19] + bytes.fromhex('2effa0 0000'), unguarded=count)
 
     def test_unguarded_switch(self):
         data = bytes.fromhex('2effa7 0500 0900 0900 c3')

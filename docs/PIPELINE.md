@@ -260,11 +260,20 @@ assigns for static dispatch. For six-byte Microsoft LINK interrupt stubs,
 `analyze.link_overlay_stubs(image, start, count, bias_table=..., number_table=...)`
 reads the resident image and yields the stub offset, overlay number and IP.
 Supply image-relative offsets for the stubs and the two word tables.
-The port maps each overlay number to its dispatch segment.
+For consecutive one-based overlay numbers, use
+`analyze.link_mz_overlays(raw, base, image, overlay_seg, start, count, bias_table=..., number_table=...)`.
+It assigns paragraph-aligned segments, starting at `overlay_seg`, and
+returns a separate analysis image with far jumps and a list of stub roots.
+The original image stays intact for guest RAM. Pass `on_overlay(part, sites)`
+to scan the relocated bytes and relocation sites of each overlay for callbacks.
+
 For flat COM programs, `analyze.load_com(raw, base)` returns the same
 five fields as `load_mz`.
 It reserves a zeroed 256-byte PSP at the start of the image and assumes
 a full segment of memory with SP at FFFEh. The host fills in the PSP.
+When the entry point is known, `analyze.load_dos(raw, base, entry=(cs, ip))`
+checks the relocated entry point and returns only the image, SS and SP.
+Pass `com=True` for a flat COM.
 For unpacked code, pass the relocated bytes directly to `discover`.
 
 Add interrupt handlers and callbacks to the roots. For a known callback
@@ -344,6 +353,12 @@ absent from RAM, also call `step16.static_bx_jump(inst, targets, invalid="fail")
 in the indirect hook. This requires even BX offsets and a non-returning
 `fail(CPU *)` for out-of-range indices.
 
+If every indirect near JMP through CS must resolve to such a table, pass
+`indirect=blocks16.bx_switch_hook(module, base, image)` to `discover`.
+For exceptions, supply `unguarded=callback`. The callback takes the code
+segment and the jump IP minus the table offset. Return the fallback entry
+count for a known layout or `None`. Unresolved switches raise an error.
+
 Pass known non-returning **call sites** as `noreturn_calls={(cs, ip), ...}`
 to `discover` to avoid decoding data after a call. The call still pushes
 its return address. Discovery recognizes INT 21h termination when a MOV
@@ -376,14 +391,18 @@ and returns to the dispatcher. The handler implements the complete
 call and return without a guest stack frame. The driver selects the
 call sites and provides the handler.
 
-For an entire opcode that changes at runtime, return the result of
-`step16.opcode_variants(inst.address, encodings, invalid="bad_opcode")`
-from the replacement hook. Pass all allowed encodings as byte strings of
+For a mutable instruction, return
+`step16.opcode_patch(inst, encodings, invalid="bad_opcode")` from the
+replacement hook. Put the original instruction first so the helper can
+check its bytes. Pass all allowed encodings as byte strings of
 the same length, from one to four bytes. Include segment prefixes in every
 encoding. Three-byte slots use a word and a byte read so the following
 byte stays untouched. Use straight-line sequences with no branch into
 the middle. With `short_branches=True` a two-byte slot may also contain a
-single short JMP or Jcc. Supply each taken target as a discovery root.
+single short JMP or Jcc. Discovery follows each taken target and the
+fallthrough. For a slot spanning several original instructions, use
+`step16.opcode_variants(inst.address, encodings, invalid="bad_opcode")`
+and supply any taken targets as discovery roots yourself.
 The lifter compiles each sequence and emits
 a switch reading the current bytes from CS. Unknown values call the host's
 `bad_opcode(CPU *)` with IP set to the slot.
