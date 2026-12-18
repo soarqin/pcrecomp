@@ -164,6 +164,25 @@ def _mov_al(inst):
             inst.op1.type == OpType.REG8 and inst.op1.reg == 0)
 
 
+def _thunk_callback(data, base, cs, load, call, add):
+    """Follow MOV r16,imm16 / CALL to a CALL r16 / RET[F] thunk."""
+    # The call itself changes SP, so it cannot carry a constant callback.
+    if (not load or load.mnemonic != 'mov' or load.op1.type != OpType.REG16 or
+            load.op1.reg == 4 or load.op2.type != OpType.IMM16 or
+            call.mnemonic != 'call' or call.op32):
+        return
+    op = call.op1
+    if op.type not in (OpType.FAR, OpType.REL16):
+        return
+    far = op.type == OpType.FAR
+    seg = op.far_seg if far else cs
+    at = (seg - base) * 16 + op.disp
+    # A near callback runs in the thunk's segment, even for a far caller.
+    stub = bytes((0xff, 0xd0 + load.op1.reg, 0xcb if far else 0xc3))
+    if seg >= base and op.disp <= 0xfffd and data[at:at + 3] == stub:
+        add(seg, load.op2.disp)
+
+
 def _dos_exit(vector, previous, before):
     if vector.type != OpType.IMM8:
         return False
@@ -210,7 +229,7 @@ def discover_parts(module, parts, *, noreturn_calls=(), **options):
 
 
 def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn_calls=(),
-             emu87_ints=None):
+             emu87_ints=None, register_thunks=False):
     """Return (instructions by CS:IP, block heads) for a DOS load image.
 
     module labels diagnostics. base is the segment at data[0]. Supply roots
@@ -223,6 +242,8 @@ def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn
     the call itself and allow other paths to reach its following bytes.
     Set emu87_ints=True for a linked 8087 emulator. Its handler reads the
     inline operands at the saved IP and returns past them. INT 3Dh is WAIT.
+    Enable register_thunks for immutable CALL r16 / RET[F] thunks whose
+    callers supply a near callback with an immediately preceding MOV.
     """
     heads = set(heads)
     noreturn_calls = frozenset(noreturn_calls)
@@ -249,6 +270,9 @@ def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn
             if (cs, ip) in code:
                 # A second path can enter either MOV AL or INT with a different AH.
                 inst = code[cs, ip]
+                if register_thunks:
+                    # A different path may have decoded the CALL first.
+                    _thunk_callback(data, base, cs, previous, inst, add)
                 if _mov_al(inst):
                     before, previous = previous, inst
                     ip = (ip + inst.length) & 0xFFFF
@@ -275,6 +299,8 @@ def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn
             if m in RETURNS:
                 break
             if m in TRANSFERS:
+                if register_thunks:
+                    _thunk_callback(data, base, cs, previous, inst, add)
                 if op.type == OpType.FAR:
                     add(op.far_seg, op.disp)
                 elif op.type in (OpType.REL8, OpType.REL16):

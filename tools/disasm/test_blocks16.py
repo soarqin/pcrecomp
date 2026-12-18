@@ -19,6 +19,27 @@ class Blocks(unittest.TestCase):
         self.assertEqual(code[0x101, 0].offset, 0x1010)
         self.assertEqual(code[0x101, 0].address, 0)
 
+    def test_register_thunks(self):
+        # Both callers pass a callback in BX. The initial call is also
+        # a root so that discovery can reach it before the MOV.
+        raw = 'bb 0400 9a 0100 0101 bb 0500 9a 0100 0101 c3 ff d3 cb c3 c3'
+        _, heads = self.decode(raw, roots=(0, 3), register_thunks=True)
+        self.assertEqual(heads, {(0x100, ip) for ip in (0, 3, 8, 16)} |
+                         {(0x101, ip) for ip in (1, 3, 4, 5)})
+        _, heads = self.decode(raw)
+        self.assertNotIn((0x101, 4), heads)
+        _, heads = self.decode('b9 0a00 e8 0100 c3 ff d1 c3 c3', register_thunks=True)
+        self.assertIn((0x100, 10), heads)
+
+    def test_register_thunk_guards(self):
+        for load, thunk in [('b8 0a00', 'ff d1 c3'), ('b9 0a00', 'ff d1 cb'),
+                            ('bc 0a00', 'ff d4 c3'), ('b9 0b00 90', 'ff d1 c3'),
+                            ('8b 0e 0b00', 'ff d1 c3')]:
+            _, heads = self.decode(load + ' e8 0100 c3 ' + thunk, register_thunks=True)
+            self.assertEqual(len(heads), 4)
+        with self.assertRaisesRegex(ValueError, 'out-of-image'):
+            self.decode('b8 ffff e8 0100 c3 ff d0 c3', register_thunks=True)
+
     def test_independent_parts(self):
         image = bytes.fromhex('90 cb')
         parts = [(0x100, image, [(0x100, 0)]),

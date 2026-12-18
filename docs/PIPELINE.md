@@ -316,6 +316,12 @@ with `inst.emu87_operand_ip is not None`. Add a compiled RETF at
 before it for the longest such instruction. The emulator reads the staged
 operands and returns to the RETF, which resumes the original code.
 
+For direct calls to immutable `CALL r16 / RET` or `CALL r16 / RETF` thunks,
+pass `register_thunks=True` to `discover`. If the preceding instruction
+loads that register with an immediate offset, discovery adds a near
+callback in the thunk's code segment. Supply table and memory-loaded
+callbacks separately.
+
 Use the `indirect` callback for computed targets. For a compiler switch
 that checks AX and jumps through CS:[BX+disp], call
 `blocks16.ax_switch_count(image, base, inst)` inside the callback. It
