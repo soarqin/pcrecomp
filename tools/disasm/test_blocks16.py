@@ -169,6 +169,30 @@ class Blocks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'outside image'):
             targets('83fb01 7707 d1e3', table=0xfffe)
 
+    def test_bx_word_limit_and_mask(self):
+        def targets(prefix, size, *, start=0):
+            code = bytes.fromhex(prefix)
+            raw = code + bytes.fromhex('2effa7 2000')
+            data = raw.ljust(32, b'\x90') + b'\x10\x00' * size
+            decoder = Decoder(data[start:], base_offset=0x1000 + start)
+            decoder.pos = len(code) - start
+            return bx_switch_targets(data, 0x100, 0x100, decoder.decode_one())
+
+        # A count above 256 exercises both bytes of CMP BX,imm16.
+        guard = '81fb 0001 7603 e90700 d1e3'
+        self.assertEqual(targets(guard, 257), ((0x100, 16),) * 257)
+        self.assertEqual(targets(guard, 257, start=1), ())
+        self.assertEqual(targets('81fb 0100 7606 909090 eb08 90 d1e3', 2), ((0x100, 16),) * 2)
+        self.assertEqual(targets('83e3 03 d1e3', 4), ((0x100, 16),) * 4)
+        self.assertEqual(targets('83e3 03 d1e3', 4, start=1), ())
+        for bad in ('83e3 05 d1e3', '83e3 ff d1e3', '83e0 03 d1e3',
+                    '81fb 0080 7707 d1e3', '81fb 0100 7706 d1e3'):
+            self.assertEqual(targets(bad, 4), (), bad)
+        with self.assertRaisesRegex(ValueError, 'outside image'):
+            targets(guard, 256)
+        with self.assertRaisesRegex(ValueError, 'outside image'):
+            targets('83e3 03 d1e3', 3)
+
     def test_switch_guard(self):
         def count(guard, jump='2effa7 0002', start=0, scale='d1e0'):
             data = bytes.fromhex(guard + ' ' + scale + ' 93 ' + jump)

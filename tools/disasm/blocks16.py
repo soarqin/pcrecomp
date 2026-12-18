@@ -114,17 +114,24 @@ def ax_switch_count(data, base, inst):
 
 
 def _direct_bx_count(data, base, inst):
-    """Recognize CMP BX,max / unsigned guard / SHL BX,1 before a BX jump."""
+    """Recognize bounded word indices scaled by SHL BX,1 before a BX jump."""
     at = inst.offset - base * 16
-    window = data[at - min(inst.address, 13):at]
+    window = data[at - min(inst.address, 14):at]
+    # AND BX,2**n-1 selects a dense table. A mask with holes would turn
+    # unrelated words between the selected entries into code roots.
+    mask = re.search(rb'\x83\xe3([\x00-\x7f])\xd1\xe3\Z', window)
+    if mask:
+        maximum = mask[1][0]
+        return maximum + 1 if (maximum & (maximum + 1)) == 0 else None
     # JA default, or JBE over a near jump or a NOP-padded short jump.
     # Negative sign-extended bounds cannot index a segment of word entries.
-    guard = re.search(rb'\x83\xfb([\x00-\x7f])(?:\x77(.)|\x76\x03\xe9(..)|'
-                      rb'\x76\x06\x90{3}\xeb(.)\x90)\xd1\xe3\Z', window, re.DOTALL)
+    guard = re.search(rb'(?:\x83\xfb([\x00-\x7f])|\x81\xfb(.[\x00-\x7f]))'
+                      rb'(?:\x77(.)|\x76\x03\xe9(..)|\x76\x06\x90{3}\xeb(.)\x90)'
+                      rb'\xd1\xe3\Z', window, re.DOTALL)
     if not guard:
         return None
-    maximum, short, near, padded = guard.groups()
-    count = maximum[0] + 1
+    byte, word, short, near, padded = guard.groups()
+    count = int.from_bytes(byte or word, 'little') + 1
     # The padded branch is relative to its trailing NOP, before the shift.
     skip = int.from_bytes(short or near or padded, 'little', signed=True)
     default = inst.address - (3 if padded else 2) + skip

@@ -346,8 +346,11 @@ byte offset, so an inclusive maximum of 6 covers four words. The caller
 supplies the table location to `near_table`.
 
 `blocks16.bx_switch_targets(image, base, cs, inst)` combines guard
-recognition and a segment-bounded table read. For known unguarded tables
-pass `default_count`. Other indirect transfers yield an empty tuple.
+recognition and a segment-bounded table read. Direct BX switches can use
+an unsigned guard after `CMP BX,imm8` or `CMP BX,imm16`, or a dense low-bit
+mask in `AND BX,imm8`. Each form ends in `SHL BX,1` before the jump.
+For known unguarded tables pass `default_count`. Other indirect transfers
+yield an empty tuple.
 Enqueue each target with `add(*target)`. If the table is immutable and
 absent from RAM, also call `step16.static_bx_jump(inst, targets, invalid="fail")`
 in the indirect hook. This requires even BX offsets and a non-returning
