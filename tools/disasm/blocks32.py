@@ -2,7 +2,8 @@
 
 An indirect call, jump or computed return needs its possible destinations in
 roots. The image owner knows its callbacks, interrupt stubs and switch tables.
-A call ends a block and the return address is always dispatchable.
+A call ends a block. Its continuation is a block unless the site is marked
+as non-returning.
 """
 
 import re
@@ -81,13 +82,18 @@ def interrupt_stubs(image, base, start, stride=3):
     return entries
 
 
-def discover(image, base, end, roots):
-    """Return {linear address: instructions} over [base, end), in address order."""
+def discover(image, base, end, roots, *, noreturn_calls=()):
+    """Return {linear address: instructions} over [base, end), in address order.
+
+    For verified call sites in noreturn_calls, follow the callee only. This
+    includes CALLs that pass the address of inline data via the stack.
+    """
     if not base < end <= base + len(image):
         raise ValueError("Invalid code range")
     md = Cs(CS_ARCH_X86, CS_MODE_32)
     md.detail = True
     code = memoryview(image)[: end - base]
+    noreturn_calls = set(noreturn_calls)
     starts = set(roots)
     todo = sorted(starts, reverse=True)
     seen = {}
@@ -102,9 +108,9 @@ def discover(image, base, end, roots):
                 starts.add(j.address)  # overlapping paths rejoin here
                 break
             mnemonic = j.mnemonic
-            # Capstone retains the prediction hint on REP RET and the MPX
-            # prefix on a branch. Both still terminate the block.
-            if mnemonic in ("repz ret", "repe ret", "rep ret") or mnemonic.startswith("bnd "):
+            # Capstone may print the DOS DS override as CET NOTRACK.
+            # Keep the operand's segment and treat the transfer as a branch.
+            if mnemonic in ("repz ret", "repe ret", "rep ret") or mnemonic.startswith(("bnd ", "notrack ")):
                 mnemonic = mnemonic.split()[-1]
             i = Instruction(j.address, j.size, mnemonic, j.op_str, bytes(j.bytes), j.operands)
             if i.mnemonic in ("lcall", "ljmp", "iret", "iretw"):
@@ -116,12 +122,18 @@ def discover(image, base, end, roots):
                 if target is not None and target not in starts:
                     starts.add(target)
                     todo.append(target)
+                if i.is_call and i.address in noreturn_calls:
+                    noreturn_calls.remove(i.address)
+                    break
                 if not i.is_uncond_jump:
                     starts.add(pc)
             if i.is_ret or i.is_uncond_jump or i.mnemonic == "iretd":
                 break
         else:
             raise ValueError(f"Decode failed at {pc:08x}")
+
+    if noreturn_calls:
+        raise ValueError(f"Expected a reachable non-returning call at {min(noreturn_calls):08x}")
 
     # Split after the complete walk. Backward edges can add leaders inside
     # already decoded runs. Follow instruction lengths even for overlapping

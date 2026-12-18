@@ -486,7 +486,8 @@ class Lifter:
         # SS_BASE, 0 again once ss is flat.
         if self._ss_fn and seg in (0, X86_REG_SS) and mem.base in (X86_REG_ESP, X86_REG_EBP):
             return f"SS_BASE + ({addr})"
-        if self._seg_fn and seg in (0, X86_REG_DS) and mem.base not in (X86_REG_ESP, X86_REG_EBP):
+        if self._seg_fn and (seg == X86_REG_DS or
+                             (not seg and mem.base not in (X86_REG_ESP, X86_REG_EBP))):
             return f"DS_BASE + ({addr})"
         if seg == X86_REG_ES and (self.dos or W9X):
             return f"ES_BASE + ({addr})"
@@ -2086,6 +2087,9 @@ class Lifter:
             sw = ("((_fpu_cmp >= 0x10000) ? (uint32_t)(_fpu_cmp & 0x4700) : "
                   "_fpu_cmp == 2 ? 0x4500u : _fpu_cmp < 0 ? 0x0100u : "
                   "_fpu_cmp == 0 ? 0x4000u : 0x0000u)")
+            if self.dos:
+                # The DOS x87 stack counts pushes up, TOP counts down.
+                sw = f"({sw} | (((0u - (uint32_t)_fp_top) & 7u) << 11))"
             if ops and ops[0].type == X86_OP_REG:
                 lines.append(f"eax = (eax & 0xFFFF0000u) | {sw}; {comment}")
             elif ops and ops[0].type == X86_OP_MEM:

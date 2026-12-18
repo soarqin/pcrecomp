@@ -81,6 +81,20 @@ class Discovery(unittest.TestCase):
         self.assertEqual(list(decode("e8 01 00 00 00 c3 c3")), [0x1000, 0x1005, 0x1006])
         self.assertEqual(list(decode("ff 20")), [0x1000])
 
+    def test_call_over_inline_data(self):
+        data = bytes.fromhex("e8 02 00 00 00 0f 0b 5f c3")
+        blocks = discover(data, 0x1000, 0x1009, [0x1000], noreturn_calls={0x1000})
+        self.assertEqual(list(blocks), [0x1000, 0x1007])
+        self.assertIn("PUSH32(esp, 0x1005u);", list(Step32().lift(blocks[0x1000])))
+
+    def test_checked_call_sites(self):
+        data = bytes.fromhex("e8 01 00 00 00 c3 c3")
+        # An explicit root after a non-returning call is still reachable.
+        blocks = discover(data, 0x1000, 0x1007, [0x1000, 0x1005], noreturn_calls={0x1000})
+        self.assertEqual(list(blocks), [0x1000, 0x1005, 0x1006])
+        with self.assertRaisesRegex(ValueError, "00001001"):
+            discover(data, 0x1000, 0x1007, [0x1000], noreturn_calls={0x1001})
+
     def test_range_and_decode_errors(self):
         for code in ("eb 01", "90 0f", "90", "ea 00 10 00 00 08 00"):
             with self.subTest(code=code), self.assertRaises(ValueError):
@@ -88,7 +102,15 @@ class Discovery(unittest.TestCase):
 
 
 class Step(unittest.TestCase):
+    def test_aam(self):
+        self.assertIn("((_al / 10u) << 8) | (_al % 10u)", emit("d4 0a c3"))
+        self.assertIn("FK_NARROW(FK_TEST, 24)", emit("d4 08 c3"))
+        with self.assertRaises(ValueError):
+            emit("d4 00 c3")
+
     def test_fpu_environment(self):
+        self.assertIn("0u - (uint32_t)_fp_top", emit("d9 ee de d9 df e0 c3"))
+        self.assertIn("0u - (uint32_t)_fp_top", emit("dd 38 c3"))
         self.assertIn("_fpu_cw |= 63", emit("d9 30 c3"))
         self.assertIn("fp_st80", emit("dd 30 c3"))
         self.assertIn("fp_ld80", emit("dd 20 c3"))
@@ -100,9 +122,15 @@ class Step(unittest.TestCase):
             self.assertIn("recomp_parity8((uint8_t)", emit(code))
 
     def test_flat_control_registers(self):
+        self.assertIn("eax = 0x11u", emit("0f 01 e0 c3"))
+        self.assertIn("MEM16(DS_BASE + (eax)) = (uint16_t)(0x11u)", emit("0f 01 20 c3"))
         self.assertIn("eax = 0x11u", emit("0f 20 c0 c3"))
         self.assertIn("eax = 0u", emit("0f 20 d0 c3"))
         self.assertNotIn("unknown reg", emit("0f 20 d8 0f 22 d8 c3"))
+
+    def test_ds_override_on_indirect_transfer(self):
+        self.assertIn("next = MEM32(DS_BASE + (ebp + 0x76))", emit("3e ff 65 76"))
+        self.assertEqual(list(decode("3e ff 10 c3")), [0x1000, 0x1003])
 
     def test_flat_far_transfer(self):
         call = decode("ff 1c 24 c3")[0x1000]

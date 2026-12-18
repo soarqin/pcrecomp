@@ -24,8 +24,15 @@ For a single executable object, pass the relocated bytes, linear base, exclusive
 code end and entry points to `tools/disasm/blocks32.discover`. Include indirect
 targets from the loader, jump tables, interrupt vectors and callbacks. The result
 maps each linear start to its instructions, including a separate continuation
-after every call. The decoder follows direct branches and preserves overlapping
-instruction streams. It raises on an invalid target or incomplete decode.
+after each returning call. The decoder follows direct branches and preserves
+overlapping instruction streams. It raises on invalid targets or incomplete
+decoding.
+
+Pass `noreturn_calls={site, ...}` for verified linear addresses of CALL
+instructions with no fall-through. For example, a callee can pop the address
+of an inline data table. Discovery follows the callee and still accepts
+independent roots after the call. The lifter pushes the original return
+address. A missing or mistyped site fails discovery.
 
 For unoptimized Watcom code, add candidates from
 `blocks32.watcom_frames(image, base, end)` to the roots. Limit the search

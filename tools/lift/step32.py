@@ -83,6 +83,18 @@ class Step32(Lifter):
                 yield "RECOMP_FLAGS_OUT(); RECOMP_REGS_OUT(); recomp_int(3);"
                 yield "RECOMP_REGS_IN(); RECOMP_FLAGS_IN();"
                 self._flag_state = None
+            elif m == "aam":
+                radix = i.bytes[-1]
+                if not radix:
+                    raise ValueError(f"AAM divide by zero at {i}")
+                yield "{ uint32_t _al = LO8(eax);"
+                yield f"  SET_LO16(eax, ((_al / {radix}u) << 8) | (_al % {radix}u));"
+                yield "  _flag_a = _flag_b = (uint32_t)LO8(eax) << 24;"
+                yield "  _flag_k = FK_NARROW(FK_TEST, 24); _cf = 0; }"
+                self._flag_state = None
+            elif m == "smsw":
+                # Same protected-mode machine status word as MOV from CR0.
+                yield self._fmt_write(i.operands[0], "0x11u") + ";"
             elif m == "mov" and i.op_str.split(", ")[-1] in ("cr0", "cr2", "cr3"):
                 # Flat protected mode, no paging or pending page fault.
                 value = "0x11u" if i.op_str.endswith("cr0") else "0u"
