@@ -20,6 +20,25 @@ def emit(code):
 
 
 class Discovery(unittest.TestCase):
+    def test_isolated_loop_tails(self):
+        # The first jump skips two complete back edges to the second NOP.
+        code = bytes.fromhex("90 90 eb 07 eb fb e9 f6 ff ff ff c3")
+        end = 0x1000 + len(code)
+        self.assertEqual(list(discover(code, 0x1000, end, [0x1000])), [0x1000, 0x100b])
+        blocks = discover(code, 0x1000, end, [0x1000], loop_tails_until=end)
+        self.assertEqual(list(blocks), [0x1000, 0x1001, 0x1004, 0x1006, 0x100b])
+        for a in (0x1004, 0x1006):
+            self.assertEqual(blocks[a][0].get_branch_target(), 0x1001)
+        # No partial matches, truncated jumps, forward edges or jumps into operands.
+        for gap in ("eb fc cc", "eb fc e9", "eb 00", "eb fd", "eb fe"):
+            data = bytes.fromhex(gap)
+            code = bytes([0xeb, len(data)]) + data + b"\xc3"
+            end = 0x1000 + len(code)
+            blocks = discover(code, 0x1000, end, [0x1000], loop_tails_until=end)
+            self.assertEqual(list(blocks), [0x1000, end - 1])
+        with self.assertRaisesRegex(ValueError, "loop tail range"):
+            discover(code, 0x1000, end, [0x1000], loop_tails_until=end + 1)
+
     def test_watcom_frames(self):
         frame = bytes.fromhex("55 89 e5 81 ec 00 01 00 00")
         data = b"\x51\x56" + frame + b"\x50" + frame + frame
@@ -139,6 +158,17 @@ class Discovery(unittest.TestCase):
 
 
 class Step(unittest.TestCase):
+    def test_vga_byte_sites(self):
+        code = "8a 03 88 07 0f b6 03 66 89 07 8a 03 c3"
+        block = decode(code)[0x1000]
+        step = Step32(vga_byte=lambda i, mem: i.address < 0x1007 and mem.base)
+        out = " ".join(step.lift(block))
+        self.assertEqual(out.count("recomp_vga_read8("), 2)
+        self.assertEqual(out.count("recomp_vga_write8("), 1)
+        self.assertIn("MEM16(", out)
+        self.assertIn("MEM8(", out)
+        self.assertNotIn("recomp_vga_", emit(code))
+
     def test_rotate_full_width_carry(self):
         # ROL AH,8 and ROR AX,16 feed a subsequent RCL, even for a
         # complete turn. RCL/RCR include CF as an extra bit.

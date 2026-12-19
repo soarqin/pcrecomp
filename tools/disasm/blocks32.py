@@ -104,11 +104,39 @@ def interrupt_stubs(image, base, start, stride=3):
     return entries
 
 
-def discover(image, base, end, roots, *, noreturn_calls=()):
+def _loop_tails(md, code, base, limit, seen):
+    """Recognize gaps containing only jumps back to known instructions."""
+    covered = bytearray(limit - base)
+    for i in seen.values():
+        if i.address < limit:
+            start, stop = i.address - base, min(i.end_address, limit) - base
+            covered[start:stop] = bytes([1]) * (stop - start)
+    after_jump = {i.end_address for i in seen.values() if i.is_uncond_jump}
+    for gap in re.finditer(rb"\x00+", covered):
+        lo, hi = gap.span()
+        if base + lo not in after_jump or base + hi not in seen:
+            continue
+        pending = []
+        for j in decode(md, code[lo:hi], base + lo):
+            if j.bytes[0] not in (0xEB, 0xE9) or j.mnemonic != "jmp":
+                break
+            i = Instruction(j.address, j.size, j.mnemonic, j.op_str, bytes(j.bytes), j.operands)
+            target = i.get_branch_target()
+            if target not in seen or target >= base + lo:
+                break
+            pending.append(i)
+        else:
+            if pending and pending[-1].end_address == base + hi:
+                yield from pending
+
+
+def discover(image, base, end, roots, *, noreturn_calls=(), loop_tails_until=None):
     """Return {linear address: instructions} over [base, end), in address order.
 
     For verified call sites in noreturn_calls, follow the callee only. This
     includes CALLs that pass the address of inline data via the stack.
+    For compiler output with isolated loop tails, set loop_tails_until to
+    the exclusive end of a verified code region starting at base.
     """
     if not base < end <= base + len(image):
         raise ValueError("Invalid code range")
@@ -156,6 +184,13 @@ def discover(image, base, end, roots, *, noreturn_calls=()):
 
     if noreturn_calls:
         raise ValueError(f"Expected a reachable non-returning call at {min(noreturn_calls):08x}")
+
+    if loop_tails_until is not None:
+        if not base < loop_tails_until <= end:
+            raise ValueError("Invalid loop tail range")
+        for i in _loop_tails(md, code, base, loop_tails_until, seen):
+            seen[i.address] = i
+            starts.update((i.address, i.get_branch_target()))
 
     # Split after the complete walk. Backward edges can add leaders inside
     # already decoded runs. Follow instruction lengths even for overlapping

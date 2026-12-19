@@ -55,6 +55,7 @@ typedef struct {
     const dos32_module* modules;   /* optional, see dos32_module */
     int module_count;
     int (*interrupt)(int vector, dos32_regs* regs);
+    int planar_vga;       /* 1: use latched A000 byte helpers for mode 12h */
 } dos32_config;
 
 /* Map guest memory, load the image, and run the program to its exit on the

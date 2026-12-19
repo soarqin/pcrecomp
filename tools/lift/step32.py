@@ -13,13 +13,25 @@ else:
 
 
 class Step32(Lifter):
-    def __init__(self, *, idtr=None, flat_far=False):
+    def __init__(self, *, idtr=None, flat_far=False, vga_byte=None):
         super().__init__(dos=True, precise_carry=True, precise_sbb=True)
         # Optional flat guest (base, limit). Never query the host descriptor table.
         self.idtr = idtr
         self.flat_far = flat_far
+        self.vga_byte = vga_byte
+        self._byte_site = None
         # A selector loaded by another block may still be in effect.
         self._seg_fn = True
+
+    def _fmt_mem_read(self, mem, size):
+        if size == 1 and self._byte_site is not None and self.vga_byte(self._byte_site, mem):
+            return f"recomp_vga_read8({self._fmt_mem_addr(mem)})"
+        return super()._fmt_mem_read(mem, size)
+
+    def _fmt_mem_write(self, mem, size, value):
+        if size == 1 and self._byte_site is not None and self.vga_byte(self._byte_site, mem):
+            return f"recomp_vga_write8({self._fmt_mem_addr(mem)}, {value})"
+        return super()._fmt_mem_write(mem, size, value)
 
     def condition(self, i):
         m = i.mnemonic
@@ -46,6 +58,8 @@ class Step32(Lifter):
         self._prev_bytes = b""
         for i in block:
             m = i.mnemonic
+            # Only ordinary moves have a single explicit memory access.
+            self._byte_site = i if self.vga_byte and m in ("mov", "movsx", "movzx") else None
             if i.is_ret or m == "iretd":
                 if 0x66 in i.bytes[: len(i.bytes) - (3 if i.operands else 1)]:
                     raise ValueError(f"Non-flat return at {i}")

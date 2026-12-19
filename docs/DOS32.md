@@ -164,6 +164,29 @@ flat reads land on the right bytes, and the PSP proper sits at 0x100.
 The heap is capped at 64 MB: Theme Park allocates every 16 MB block DPMI will
 give it at start, and a DOS-era program has no use for more.
 
+## Flat discovery and planar video
+
+For a verified code span with isolated loop tails, pass the exclusive
+upper bound as `loop_tails_until` to `blocks32.discover`. Between an
+unconditional jump and the next known instruction, every byte in a gap
+must belong to a short or near jump back to an already decoded instruction.
+Discovery then splits at those targets. Keep this disabled for mixed code
+and data unless the caller has audited the region.
+
+To render mode 12h through VGA latches, set `dos32_config.planar_vga = 1`,
+define `RECOMP_DOS32_VGA` before including `recomp_types.h` and give
+`Step32` a `vga_byte(instruction, memory_operand)` predicate. Select the
+byte MOV, MOVZX and MOVSX sites that can access the video aperture. The
+runtime handles ordinary RAM at those sites too. REP MOVS with either
+endpoint in the aperture also goes through the latches. Unselected accesses,
+wide stores and STOS still use flat memory. Audit the drawing routines
+before enabling this option.
+
+A read loads all four plane bytes and returns the selected plane or the
+colour comparison mask. Writes combine the CPU data or set/reset value
+with the latches under the bit and plane masks. The frame reader uses
+the planes directly. Opted-in snapshots include the four latch bytes.
+
 ## Interrupts
 
 The guest runs on one host thread. An IRQ is delivered only where lifted code
@@ -180,7 +203,7 @@ That grain is coarser than hardware's and is what makes it safe.
   else into the BIOS buffer for int 16h and DOS input.
 - Mouse: int 33h, including the `0Ch` event handler. `dos32_mouse` is an
   absolute pointer: the window position maps onto the range the program set
-  with `07h`/`08h`. `dos32_mouse_move` is relative, as a real driver moves:
+  with `07h`/`08h`. Function `31h` returns those bounds. `dos32_mouse_move` is relative, as a real driver moves:
   from wherever the cursor is, including where the program put it with `04h`,
   and on past the edge of the window. A game that reads motion and puts the
   cursor back itself (Theme Park) needs it; the host captures the pointer to
@@ -317,8 +340,9 @@ Deliberate shortcuts, each with what would lift it:
   save time. That is fine for a game that keeps no files open between frames;
   otherwise record each handle's path and position and reopen them.
 - Implicit es (`stos`, `movs` destination) is flat; only explicit `es:` has a base.
-- No unchained VGA (mode X) and no planar EGA: reported once if a program
-  turns chain-4 off.
+- Mode X and default mode 12h use a flat plane window. Multi-plane writes
+  of unchanged bytes are ambiguous in this representation. Mode 12h can
+  opt into explicit accesses as described above.
 - Sound hardware on the bus only with `sb.c` (a Sound Blaster Pro and its FM
   chip); otherwise the Sound Blaster, MPU-401 and AdLib ports read 0xFF. No
   MPU-401, Gravis or 16-bit DMA. A program that calls a sound library is
