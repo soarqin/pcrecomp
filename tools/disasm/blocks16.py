@@ -119,8 +119,8 @@ def ax_switch_count(data, base, inst):
     """Infer the size of a guarded JMP word CS:[BX+disp] table, or None.
 
     For use in an indirect hook on known compiler output. The guard compares
-    AX to the inclusive maximum and branches to the default case with JA
-    or an inverted short JBE over a near JMP. Double AX with SHL or ADD
+    AX to the inclusive maximum and branches to the default with a short
+    or near JA, or a short JBE over a near JMP. Double AX with SHL or ADD
     before XCHG AX,BX, or guard even byte offsets with TEST and optional SHR.
     Do not look behind the start of CS.
     """
@@ -130,7 +130,7 @@ def ax_switch_count(data, base, inst):
     window = data[at - min(inst.address, 14):at]
     # CMP AX,imm8 sign-extends its operand. Negative immediates would
     # require more than a full segment of word entries for unsigned JA.
-    guard = re.search(rb'(?:\x3d(..)|\x83\xf8([\x00-\x7f]))(?:\x77(.)|\x76\x03\xe9(..))'
+    guard = re.search(rb'(?:\x3d(..)|\x83\xf8([\x00-\x7f]))(?:\x77(.)|(?:\x0f\x87|\x76\x03\xe9)(..))'
                       rb'(\xd1\xe0|\x03[\xc0-\xc3\xc5-\xc7]|\x01\xc0)\x93\Z',
                       window, re.DOTALL)
     if guard:
@@ -144,6 +144,10 @@ def ax_switch_count(data, base, inst):
         if 0 <= skip < 3 + inst.length:
             return None
         count = int.from_bytes(word or byte, 'little') + 1
+        default = (inst.address - 3 + skip) & 0xffff
+        table = inst.op1.disp & 0xffff
+        if table == inst.address + inst.length and table <= default < table + 2 * count:
+            return None
     else:
         count = _aligned_ax_count(window, inst)
         if count is None:

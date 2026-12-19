@@ -76,12 +76,18 @@ def load_mz_overlays(data, load_seg, *, origin_seg=0):
     origin_seg is the link-time paragraph of the overlay window when
     relocation sites are relative to the entire program.
     """
+    for _, part, sites in _mz_overlays(data, load_seg, origin_seg):
+        yield part, sites
+
+
+def _mz_overlays(data, load_seg, origin_seg):
+    """Keep the MZ e_ovno word with its image for numbered LINK dispatch."""
     view = memoryview(data)
     at = (Analyzer(view).img_size + 511) & ~511
     while at < len(view):
         mz = Analyzer(view[at:])
         sites = tuple(mz.relocation_sites(origin_seg=origin_seg))
-        yield _relocate(mz, load_seg, sites), sites
+        yield mz.overlay_number, _relocate(mz, load_seg, sites), sites
         at += (mz.img_size + 511) & ~511
 
 
@@ -114,42 +120,56 @@ def place_mz_overlays(raw, base, image, overlay_seg, *, origin_seg=0, on_overlay
     on paragraph boundaries, independently of their link-time origin.
     Call on_overlay(part, sites) on each relocated part in file order.
     """
+    body, segments = _place_mz_overlays(raw, base, image, overlay_seg, origin_seg, on_overlay)
+    return body, [(seg, size) for _, seg, size in segments]
+
+
+def _place_mz_overlays(raw, base, image, overlay_seg, origin_seg, on_overlay):
     offset = (overlay_seg - base) * 16
     if not 0 <= base <= overlay_seg <= 0xffff or offset < len(image):
         raise ValueError('invalid LINK overlay placement')
     body = bytearray(image)
     body.extend(bytes(offset - len(body)))
     segments = []
-    for part, sites in load_mz_overlays(raw, base, origin_seg=origin_seg):
+    for number, part, sites in _mz_overlays(raw, base, origin_seg):
         seg = base + len(body) // 16
         if seg > 0xffff:
             raise ValueError('LINK overlay segment overflow')
         if on_overlay is not None:
             on_overlay(part, sites)
-        segments.append((seg, len(part)))
+        segments.append((number, seg, len(part)))
         body.extend(part)
         body.extend(bytes(-len(body) % 16))
     return body, segments
 
 
 def link_mz_overlays(raw, base, image, overlay_seg, start, count, *,
-                     bias_table, number_table, on_overlay=None, origin_seg=0):
+                     bias_table, number_table, on_overlay=None, origin_seg=0, header_numbers=False):
     """Build a separate analysis image and stub roots for Microsoft LINK.
 
     Keep the relocated resident image intact. Place overlays consecutively
     from overlay_seg on paragraph boundaries, preserving their original
     relocation factor. Call on_overlay(part, sites) for each relocated part
     before replacing the INT 3Fh stubs with far jumps in the analysis copy.
-    Stub CS is the paragraph containing the first stub.
+    Stub CS is the paragraph containing the first stub. By default the
+    overlay table uses one-based file order. Set header_numbers=True when
+    the table refers to the actual MZ overlay numbers, which can have gaps.
     """
-    body, segments = place_mz_overlays(raw, base, image, overlay_seg,
-                                       origin_seg=origin_seg, on_overlay=on_overlay)
+    body, parts = _place_mz_overlays(raw, base, image, overlay_seg, origin_seg, on_overlay)
+    segments = {}
+    for ordinal, (number, seg, size) in enumerate(parts, 1):
+        key = number if header_numbers else ordinal
+        if not key:
+            raise ValueError('invalid LINK overlay number 0 in MZ header')
+        if key in segments:
+            raise ValueError(f'duplicate LINK overlay number {key}')
+        segments[key] = seg, size
     roots = []
     stubs = link_overlay_stubs(image, start, count, bias_table=bias_table, number_table=number_table)
     for at, number, ip in stubs:
-        if not 1 <= number <= len(segments):
+        if number not in segments:
             raise ValueError(f'invalid LINK overlay number {number} at {at:#x}')
-        seg, size = segments[number - 1]
+        seg, size = segments[number]
         if ip >= size:
             raise ValueError(f'invalid LINK overlay target {number}:{ip:04x} at {at:#x}')
         struct.pack_into('<BHH', body, at, 0xea, ip, seg)
@@ -339,6 +359,7 @@ class Analyzer:
         self.call_graph = {}
         self.strings = {}
 
+        self.overlay_number = h[13]
         self.hdr_size = hdr_size
         self.img_size = img_size
 

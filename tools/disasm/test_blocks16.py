@@ -268,6 +268,15 @@ class Blocks(unittest.TestCase):
         self.assertEqual(count('3d 0a01 76 03 e9 0004'), 267)
         self.assertEqual(count('83f8 07 76 03 e9 2000', scale='03c0'), 8)
         self.assertEqual(count('83f8 00 77 20'), 1)
+        # 386 JA rel16 over the scale, exchange, jump and inline table.
+        self.assertEqual(count('3d 2200 0f87 8400', scale='03c0'), 35)
+        self.assertEqual(count('8bc7 3d 0500 0f87 a700', scale='03c7'), 6)
+        self.assertEqual(count('83f8 01 0f87 0c00', '2effa7 0f00'), 2)
+        self.assertIsNone(count('83f8 01 0f87 0800', '2effa7 0f00'))  # inside table
+        self.assertIsNone(count('83f8 01 0f87 0700'))  # inside indexed jump
+        self.assertIsNone(count('83f8 01 0f86 8400'))  # JBE
+        self.assertIsNone(count('8bc7 3d 0500 0f87 a700', scale='03c6'))
+        self.assertIsNone(count('8bc7 3d 0500 0f87 a700', start=2, scale='03c7'))
         self.assertEqual(count('83f8 7f 77 20'), 128)
         self.assertIsNone(count('83f8 80 77 20'))  # sign-extends to 0xff80
         self.assertIsNone(count('83f8 ff 77 20'))

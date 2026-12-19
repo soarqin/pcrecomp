@@ -264,6 +264,9 @@ For consecutive one-based overlay numbers, use
 `analyze.link_mz_overlays(raw, base, image, overlay_seg, start, count, bias_table=..., number_table=...)`.
 It assigns paragraph-aligned segments, starting at `overlay_seg`, and
 returns a separate analysis image with far jumps and a list of stub roots.
+When the table refers to MZ header numbers instead of file order, add
+`header_numbers=True`. This accepts gaps and out-of-order numbers and
+rejects zero, duplicate or missing overlay IDs.
 The original image stays intact for guest RAM. Pass `on_overlay(part, sites)`
 to scan the relocated bytes and relocation sites of each overlay for callbacks.
 
@@ -337,7 +340,8 @@ that checks AX and jumps through CS:[BX+disp], call
 returns an entry count for the recognized guard sequence or `None` for
 an unknown pattern. For a doubled index, the comparison accepts both
 the accumulator form of CMP AX,imm16 and the sign-extended CMP AX,imm8
-form with a maximum from 0 to 127. The index may use SHL AX,1 or ADD AX,AX. ADD AX,DX
+form with a maximum from 0 to 127. The default branch can use short JA,
+386 near JA (rel16) or JBE over a near JMP. The index may use SHL AX,1 or ADD AX,AX. ADD AX,DX
 requires MOV AX,DX immediately before the comparison. For a shifted index,
 the helper also recognizes TEST AL followed by JNZ, MOV CL,n, SHR AX,CL,
 CMP AX,max, JA and XCHG AX,BX. The mask must test the low n+1 bits and

@@ -292,10 +292,40 @@ def test_link_mz_overlays():
             raise AssertionError((seg, number, bias))
 
 
+def test_numbered_link_overlays():
+    # File order 300, 2. Two references to the same header are valid.
+    resident = bytearray(48)
+    struct.pack_into('<4H', resident, 0, 0, 1, 2, 300)
+    resident[16:34] = bytes.fromhex('cd3f 0000 0300 cd3f 0100 0400 cd3f 0000 0100')
+
+    def link(first=300, second=2):
+        exe = bytearray(mz_image().ljust(512, b'\0') * 2 + mz_image())
+        struct.pack_into('<H', exe, 512 + 26, first)
+        struct.pack_into('<H', exe, 1024 + 26, second)
+        return link_mz_overlays(exe, 0x20, resident, 0x30, 16, 3, bias_table=0,
+                                number_table=4, header_numbers=True)
+
+    body, roots = link()
+    assert roots == [(0x21, 0), (0x21, 6), (0x21, 12)]
+    assert body[16:21] == bytes.fromhex('ea 0300 3200')
+    assert body[22:27] == bytes.fromhex('ea 0500 3000')
+    assert body[28:33] == bytes.fromhex('ea 0100 3200')
+    assert body[:8] == resident[:8] and resident[16:18] == b'\xcd\x3f'
+    for numbers, reason in [((300, 0), 'invalid'), ((300, 300), 'duplicate'),
+                            ((300, 3), 'invalid')]:
+        try:
+            link(*numbers)
+        except ValueError as exc:
+            assert reason in str(exc), (numbers, exc)
+        else:
+            raise AssertionError(numbers)
+
+
 def main():
     test_load_com()
     test_load_dos()
     test_link_mz_overlays()
+    test_numbered_link_overlays()
     test_far_pointers()
     test_unpacked_relocations()
     test_far_tables()
