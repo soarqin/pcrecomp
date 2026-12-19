@@ -1223,8 +1223,26 @@ static void int10(regs_t* r) {
         case 0x03: SET16(r->ebx, vmode | (vesa_lfb ? 0x4000 : 0)); SET16(r->eax, 0x004F); break;
         case 0x05: if (BH(r) == 0) set_bank(DX(r)); else SET16(r->edx, vbank);
             SET16(r->eax, 0x004F); break;
-        case 0x06: if (BL(r) == 1 || BL(r) == 0) {} SET16(r->ebx, vpitch); SET16(r->ecx, vw);
-            SET16(r->edx, VRAM_SIZE / vpitch); SET16(r->eax, 0x004F); break;
+        case 0x06: {  /* logical scanline length, one byte per pixel in our VBE modes */
+            unsigned op = BL(r);
+            if (vmode < 0x100 || vh <= 0 || vw <= 0 || op > 3) {
+                SET16(r->eax, 0x014F); break;
+            }
+            uint32_t limit = VRAM_SIZE / vh;
+            if (limit > UINT16_MAX) limit = UINT16_MAX;
+            uint32_t pitch = op == 3 ? limit : op == 1 ? (uint32_t)vpitch : CX(r);
+            if (pitch < (uint32_t)vw || pitch > limit) {
+                SET16(r->eax, 0x014F); break;
+            }
+            if (op == 0 || op == 2) {
+                EnterCriticalSection(&video_lock);
+                vpitch = (int)pitch;
+                LeaveCriticalSection(&video_lock);
+            }
+            uint32_t lines = VRAM_SIZE / pitch;
+            SET16(r->ebx, pitch); SET16(r->ecx, pitch);
+            SET16(r->edx, lines > UINT16_MAX ? UINT16_MAX : lines);
+            SET16(r->eax, 0x004F); break; }
         case 0x07: SET16(r->eax, 0x004F); SET16(r->ecx, 0); SET16(r->edx, 0); break;
         default: once("int 10h 4Fh", AL(r), 0); SET16(r->eax, 0x014F); break;
         }

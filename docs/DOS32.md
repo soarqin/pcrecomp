@@ -217,6 +217,11 @@ path, it writes the mix as a WAV.
 
 Mode 13h reads the window at `0xA0000`. VESA 640x400 to 1024x768 at 8 bpp,
 banked (the 64 KB window swaps with a host copy on a bank switch) or linear.
+INT 10h AX=4F06h sets the logical scanline length in pixels (BL=0) or
+bytes (BL=2). Both units coincide at 8 bpp. BL=1 queries the current pitch
+and BL=3 queries the maximum that fits a visible frame in VRAM. A mode
+change resets the pitch to the visible width. The window size and mouse
+coordinates stay in visible pixels even when rows have padding.
 `dos32_frame` renders the current screen through the DAC for the host.
 
 ## Time
