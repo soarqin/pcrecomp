@@ -369,6 +369,20 @@ loads 31h or 4Ch into AH (including via AX), optionally followed by one
 MOV into AL for the return code. Another path entering at MOV AL or at
 the interrupt can still reach the following instruction.
 
+For QuickBASIC modules, pass the loaded code segments and relocated
+far calls to `blocks16.quickbasic_calls`. Supply verified runtime entry
+points for `ON ... GOTO` and termination. The helper collects direct
+targets, reads each inline count and table in the caller's segment,
+and adds the default continuation. It returns the call sites whose
+return addresses must not be followed as instructions.
+
+```python
+calls = analyze.relocated_far_calls(image, sites, 0, code_end)
+targets, stop = blocks16.quickbasic_calls(
+    image, base, segments, calls, on_goto=[dispatcher], exits=[end_program])
+code, heads = blocks16.discover(name, base, image, roots | targets, noreturn_calls=stop)
+```
+
 For known runtime-generated targets, use these helpers inside
 `replace(cs, inst)`. They rewrite the decoded instruction in place.
 Return `None` to keep normal discovery and lifting for that instruction.

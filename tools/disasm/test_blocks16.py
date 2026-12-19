@@ -3,6 +3,7 @@
 import unittest
 
 from blocks16 import ax_switch_count, bx_switch_targets, discover, near_table, near_tables
+from blocks16 import quickbasic_calls
 from blocks16 import bx_switch_hook, discover_parts, stack_interrupt, writable_far, writable_rel16
 from decode16 import Decoder
 
@@ -11,6 +12,40 @@ class Blocks(unittest.TestCase):
     def decode(self, hex_bytes, roots=(0,), **kwargs):
         return discover('test', 0x100, bytes.fromhex(hex_bytes),
                         [(0x100, ip) for ip in roots], **kwargs)
+
+    def test_quickbasic_calls(self):
+        # The runtime uses the caller's CS for both case targets. The
+        # default resumes at 000A, where an ordinary call can return.
+        data = bytes(16) + bytes.fromhex(
+            '9a 0000 0201 02 0f00 1200 9a 0100 0201 c3 cb cb cb')
+        calls = [(16, (0x102, 0)), (26, (0x102, 1))]
+        roots, stop = quickbasic_calls(data, 0x100, [0x101, 0x100], calls,
+                                      on_goto=[(0x102, 0)])
+        self.assertEqual(roots, {(0x101, 18), (0x101, 10), (0x101, 15), (0x102, 0), (0x102, 1)})
+        self.assertEqual(stop, {(0x101, 0)})
+        code, heads = discover('test', 0x100, data, roots | stop, noreturn_calls=stop)
+        self.assertNotIn((0x101, 5), code)
+        self.assertEqual(heads, roots | stop)
+
+    def test_quickbasic_exit(self):
+        data = bytes.fromhex('9a 0000 0001')
+        target = (0x100, 0)
+        self.assertEqual(quickbasic_calls(data, 0x100, [0x100], [(0, target)],
+                                          exits=[target]), ({target}, {target}))
+
+    def test_quickbasic_bounds(self):
+        target = (0x100, 0)
+        call = bytes.fromhex('9a 0000 0001')
+        for data, at in ((call, 0), (call + b'\x02\x00\x00', 0),
+                         (call + b'\x01\x00\x00', 0),  # missing default
+                         (bytes(10) + call + b'\x01' + bytes(8), 10),
+                         (bytes(14) + call, 14), (bytes(10), 0), (call, -1)):
+            with self.assertRaises(ValueError):
+                quickbasic_calls(data, 0x100, [0x100, 0x101], [(at, target)],
+                                 on_goto=[target])
+        with self.assertRaisesRegex(ValueError, 'truncated ON GOTO'):
+            quickbasic_calls(bytes(65530) + call + bytes(8), 0x100, [0x100],
+                             [(65530, target)], on_goto=[target])
 
     def test_noreturn_interrupt(self):
         # Both paths join before INT, one through MOV AL. No byte follows it.

@@ -8,6 +8,7 @@ Instruction.offset is the linear guest address, Instruction.address the IP.
 
 import re
 import struct
+from bisect import bisect_right
 
 from decode16 import Decoder, Operand, OpType
 
@@ -45,6 +46,44 @@ def near_tables(data, base, tables):
             raise ValueError('invalid near pointer segment')
         start = (seg - base) * 16
         yield from near_table(image[start:start + 0x10000], cs, offset, *layout)
+
+
+def quickbasic_calls(data, base, segments, calls, *, on_goto=(), exits=()):
+    """Collect roots and non-fallthrough call sites in QuickBASIC modules.
+
+    Pass loaded BASIC module segments, analyze.relocated_far_calls records
+    from their code, and verified runtime CS:IP targets. ON ... GOTO reads
+    a count byte and that many near offsets at the far return address.
+    The runtime resumes at a case or just past the offsets.
+    """
+    segments = sorted(segments)
+    if not segments or not 0 <= base <= segments[0] <= segments[-1] <= 0xffff:
+        raise ValueError('invalid QuickBASIC segments')
+    starts = [(cs - base) * 16 for cs in segments]
+    tables, exits = set(on_goto), set(exits)
+    roots, stop = set(), set()
+    for at, target in calls:
+        roots.add(target)
+        if target not in tables and target not in exits:
+            continue
+        module = bisect_right(starts, at) - 1
+        if module < 0 or at + 5 > len(data) or data[at] != 0x9a:
+            raise ValueError(f'invalid QuickBASIC far call at {at:#x}')
+        cs, start = segments[module], starts[module]
+        limit = min(start + 0x10000, len(data))
+        if module + 1 < len(starts):
+            limit = min(limit, starts[module + 1])
+        ip = at - start
+        if at + 5 > limit:
+            raise ValueError(f'far call crosses module at {cs:04x}:{ip:04x}')
+        stop.add((cs, ip))
+        if target in tables:
+            if at + 5 >= limit or at + 6 + 2 * data[at + 5] >= limit:
+                raise ValueError(f'truncated ON GOTO at {cs:04x}:{ip:04x}')
+            count = data[at + 5]
+            roots.update(near_table(data, cs, at + 6, count))
+            roots.add((cs, ip + 6 + 2 * count))
+    return roots, stop
 
 
 def _aligned_ax_count(window, inst):
