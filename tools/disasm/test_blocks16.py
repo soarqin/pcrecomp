@@ -3,7 +3,7 @@
 import unittest
 
 from blocks16 import ax_switch_count, bx_switch_targets, discover, near_table, near_tables
-from blocks16 import quickbasic_calls
+from blocks16 import quickbasic_calls, writable_interrupt
 from blocks16 import bx_switch_hook, discover_parts, stack_interrupt, writable_far, writable_rel16
 from decode16 import Decoder
 
@@ -341,6 +341,52 @@ class Blocks(unittest.TestCase):
         self.assertIsNone(count(even, target='2effa7 1400'))
         with self.assertRaisesRegex(ValueError, 'wraps'):
             count(guard, target='2effa7 fcff')
+
+    def test_noreturn_targets(self):
+        # Near and far calls to the same procedure both precede inline data.
+        image = 'e8 0700 90 9a 0a00 0001 90 cb'
+        stop = {(0x100, 10)}
+        code, heads = self.decode(image, roots=(0, 4), noreturn_targets=stop)
+        self.assertEqual(set(code), heads)
+        self.assertEqual(heads, {(0x100, ip) for ip in (0, 4, 10)})
+        # A different branch can still reach a suppressed continuation.
+        _, heads = self.decode(image, roots=(0, 3), noreturn_targets=stop)
+        self.assertIn((0x100, 3), heads)
+        self.assertNotIn((0x100, 9), heads)
+        _, heads = self.decode(image, noreturn_targets={(0x101, 10)})
+        self.assertIn((0x100, 9), heads)
+
+    def test_noreturn_targets_in_parts(self):
+        image = bytes.fromhex('e8 0100 90 c3')
+        parts = [(cs, image, [(cs, 0)]) for cs in (0x100, 0x200)]
+        targets = ((cs, 4) for cs, _, _ in parts)
+        code, _ = discover_parts('test', parts, noreturn_targets=targets)
+        self.assertEqual(set(code), {(cs, ip) for cs in (0x100, 0x200) for ip in (0, 4)})
+
+    def test_writable_call_keeps_continuation(self):
+        def replace(cs, inst):
+            if inst.address == 0:
+                writable_far(inst)
+
+        _, heads = self.decode('9a 0000 0001 c3', replace=replace,
+                               noreturn_targets={(0x100, 0)})
+        self.assertIn((0x100, 5), heads)
+
+    def test_writable_interrupt(self):
+        def replace(cs, inst):
+            if inst.mnemonic == 'int':
+                writable_interrupt(inst)
+
+        # Neither a DOS exit nor a user-supplied exit vector is fixed here.
+        code, heads = self.decode('b4 4c cd 21 2e cd 80 c3', replace=replace,
+                                  noreturn_ints={0x80})
+        self.assertEqual(heads, {(0x100, ip) for ip in (0, 4, 7)})
+        for ip, slot in ((2, 3), (4, 6)):
+            op = code[0x100, ip].op1
+            self.assertEqual((op.seg, op.disp, op.size), ('cs', slot, 1))
+        for invalid in ('cc', 'b0 cd', '90'):
+            with self.assertRaisesRegex(ValueError, 'expected INT imm8'):
+                self.decode(invalid, replace=lambda cs, i: writable_interrupt(i))
 
     def test_noreturn_calls(self):
         # Keep the callee, omit only the fallthrough, even for indirect calls.

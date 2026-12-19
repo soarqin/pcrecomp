@@ -251,6 +251,15 @@ def writable_far(inst):
                        size=4)
 
 
+def writable_interrupt(inst):
+    """Read the vector of a self-modifying INT imm8 from the instruction in CS."""
+    if (inst.mnemonic != 'int' or inst.op1.type != OpType.IMM8 or
+            inst.length < 2 or inst.raw[-2] != 0xcd):
+        raise ValueError(f'expected INT imm8 at {inst.address:04x}')
+    slot = (inst.address + inst.length - 1) & 0xffff
+    inst.op1 = Operand(type=OpType.MEM, seg='cs', disp=slot, size=1)
+
+
 def stack_interrupt(inst, vector_offset):
     """In a replace hook, fold a far call to an INT stub with vector at SS:[BP+offset]."""
     op = inst.op1
@@ -303,7 +312,8 @@ def _interrupt_exits(vector, previous, before, noreturn_ints):
             src.type == OpType.IMM16 and src.disp >> 8 in (0x31, 0x4C))
 
 
-def discover_parts(module, parts, *, noreturn_calls=(), noreturn_ints=(), **options):
+def discover_parts(module, parts, *, noreturn_calls=(), noreturn_targets=(), noreturn_ints=(),
+                   **options):
     """Discover independent (base, data, heads) regions for one dispatcher.
 
     A program can copy code to a distant segment or load routines from
@@ -312,11 +322,13 @@ def discover_parts(module, parts, *, noreturn_calls=(), noreturn_ints=(), **opti
     since one CS:IP cannot select between two versions of the code.
     """
     noreturn_calls = frozenset(noreturn_calls)
+    noreturn_targets = frozenset(noreturn_targets)
     noreturn_ints = frozenset(noreturn_ints)
     code, heads = {}, set()
     for part, (base, data, roots) in enumerate(parts):
         extra, entries = discover(module, base, data, roots, noreturn_calls=noreturn_calls,
-                                  noreturn_ints=noreturn_ints, **options)
+                                  noreturn_targets=noreturn_targets, noreturn_ints=noreturn_ints,
+                                  **options)
         overlap = code.keys() & extra.keys()
         if overlap:
             cs, ip = min(overlap)
@@ -332,7 +344,7 @@ def discover_parts(module, parts, *, noreturn_calls=(), noreturn_ints=(), **opti
 
 
 def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn_calls=(),
-             noreturn_ints=(), emu87_ints=None, register_thunks=False):
+             noreturn_targets=(), noreturn_ints=(), emu87_ints=None, register_thunks=False):
     """Return (instructions by CS:IP, block heads) for a DOS load image.
 
     module labels diagnostics. base is the segment at data[0]. Supply roots
@@ -344,6 +356,8 @@ def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn
     and return None for normal discovery and lifting.
     noreturn_calls contains (CS, IP) call sites with no return edge. Keep
     the call itself and allow other paths to reach its following bytes.
+    noreturn_targets contains (CS, IP) entries that never return to any
+    direct caller. Indirect and writable transfers still require call sites.
     noreturn_ints contains immediate interrupt vectors whose handlers never
     resume at the following instruction. Preserve the INT for lifting.
     Set emu87_ints=True for a linked 8087 emulator. Its handler reads the
@@ -353,6 +367,7 @@ def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn
     """
     heads = set(heads)
     noreturn_calls = frozenset(noreturn_calls)
+    noreturn_targets = frozenset(noreturn_targets)
     noreturn_ints = frozenset(noreturn_ints)
     pending = list(heads)
     decoders = {}
@@ -414,13 +429,17 @@ def discover(module, base, data, heads, *, indirect=None, replace=None, noreturn
             if m in TRANSFERS:
                 if register_thunks:
                     _thunk_callback(data, base, cs, previous, inst, add)
+                target = None
                 if op.type == OpType.FAR:
-                    add(op.far_seg, op.disp)
+                    target = (op.far_seg, op.disp)
                 elif op.type in (OpType.REL8, OpType.REL16) and op.disp_ip is None:
-                    add(cs, op.disp)
+                    target = (cs, op.disp)
+                if target is not None:
+                    add(*target)
                 elif indirect:
                     indirect(cs, inst, add)
-                if m.startswith('call') and (cs, ip) not in noreturn_calls:
+                if (m.startswith('call') and (cs, ip) not in noreturn_calls
+                        and target not in noreturn_targets):
                     add(cs, nxt)
                 break
             if conditional(m):

@@ -369,6 +369,11 @@ loads 31h or 4Ch into AH (including via AX), optionally followed by one
 MOV into AL for the return code. Another path entering at MOV AL or at
 the interrupt can still reach the following instruction.
 
+When every direct call to a procedure is non-returning, pass its loaded
+entry in `noreturn_targets={(cs, ip), ...}`. Discovery still visits the
+callee and emits the call. This applies to direct near and far calls.
+Use `noreturn_calls` for indirect calls and runtime-patched targets.
+
 For QuickBASIC modules, pass the loaded code segments and relocated
 far calls to `blocks16.quickbasic_calls`. Supply verified runtime entry
 points for `ON ... GOTO` and termination. The helper collects direct
@@ -396,10 +401,18 @@ Return `None` to keep normal discovery and lifting for that instruction.
   16-bit offset from CS at runtime. The operand keeps its own segment.
   Use this for instructions such as INC [disp16] or CALL CS:[disp16].
   An indexed address or a trailing immediate is unsupported.
+- `blocks16.writable_interrupt(inst)` reads the vector byte of INT imm8
+  from CS at runtime. The original immediate cannot terminate discovery
+  because the guest can change it before invoking the interrupt.
 - `blocks16.stack_interrupt(inst, vector_offset)` folds a far call through
   SS:[BP+disp] to a stack-built INT stub. The interrupt handler receives
   the byte at SS:[BP+vector_offset]. Only use this for stubs equivalent
   to invoking the interrupt and returning with the stack balanced.
+
+For a processor probe that writes reserved FLAGS bits with POPF, return
+`step16.pushf386(inst)` at the 16-bit PUSHF that reads the result.
+This clears bits 3, 5 and 15 in the pushed word, leaving the internal
+flags and other PUSHF sites alone.
 
 To handle a known service called through a 16:16 memory pointer, return
 `step16.host_far_call(inst, "service")` from the replacement hook.

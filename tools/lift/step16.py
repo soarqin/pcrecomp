@@ -179,6 +179,15 @@ def staged_emu87(inst, seg, ret_ip, *, interrupt):
                          f'cpu->cs={seg:#x};cpu->ip={operand};{interrupt}(cpu,{inst.emu87_int});')
 
 
+def pushf386(inst):
+    """Use 386 reserved FLAGS bits at a verified 16-bit PUSHF probe."""
+    if inst.mnemonic != 'pushf' or inst.op32:
+        raise ValueError(f'expected 16-bit PUSHF at {inst.address:04x}')
+    resume = (inst.address + inst.length) & 0xffff
+    # cpu_flags16 supplies the fixed bit 1. Bits 3, 5 and 15 read as zero.
+    return inst.length, f'push16(cpu,cpu_flags16(cpu)&0x7fd7);cpu->ip={resume};'
+
+
 def host_far_call(inst, handler):
     """Replace an indirect 16:16 CALL with a synchronous handler(CPU *).
 

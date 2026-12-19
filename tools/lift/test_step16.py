@@ -8,8 +8,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'disasm'))
 
 from blocks16 import bx_switch_targets, discover, discover_parts, stack_interrupt, writable_disp16, writable_far, writable_rel16
+from blocks16 import writable_interrupt
 from step16 import host_far_call, lift_blocks, msem87_probe, opcode_patch, opcode_variants
-from step16 import staged_emu87, static_bx_jump
+from step16 import pushf386, staged_emu87, static_bx_jump
 
 
 def lift(hex_bytes, **kwargs):
@@ -277,6 +278,27 @@ class Step(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '8087'):
                 lift(raw, emu87_ints=True, replace=lambda cs, inst: staged_emu87(
                     inst, seg, ip, interrupt='trap'))
+
+    def test_writable_interrupt(self):
+        def replace(cs, inst):
+            if inst.address == 1:
+                writable_interrupt(inst)
+
+        blocks = lift('90 2e cd 20 c3', replace=replace)
+        self.assertIn('cpu->ip=4; trap(cpu,mem_read8(cpu, cpu->cs, 0x3));', blocks[0x100, 0])
+        self.assertIn((0x100, 4), blocks)
+
+    def test_pushf386(self):
+        def replace(cs, inst):
+            if inst.address == 1:
+                return pushf386(inst)
+
+        blocks = lift('9d 9c 59 c3', replace=replace)
+        self.assertIn('push16(cpu,cpu_flags16(cpu)&0x7fd7);cpu->ip=2;', blocks[0x100, 0])
+        self.assertIn((0x100, 2), blocks)
+        for invalid in ('90 66 9c c3', '90 9d c3'):
+            with self.assertRaisesRegex(ValueError, 'expected 16-bit PUSHF'):
+                lift(invalid, replace=replace)
 
     def test_flags_images(self):
         body = lift('9c 66 9c c3')[0x100, 0]
