@@ -92,12 +92,13 @@ def ax_switch_count(data, base, inst):
     # CMP AX,imm8 sign-extends its operand. Negative immediates would
     # require more than a full segment of word entries for unsigned JA.
     guard = re.search(rb'(?:\x3d(..)|\x83\xf8([\x00-\x7f]))(?:\x77(.)|\x76\x03\xe9(..))'
-                      rb'(\xd1\xe0|\x03\xc0|\x01\xc0|\x03\xc2)\x93\Z',
+                      rb'(\xd1\xe0|\x03[\xc0-\xc3\xc5-\xc7]|\x01\xc0)\x93\Z',
                       window, re.DOTALL)
     if guard:
         word, byte, short, near, scale = guard.groups()
-        # ADD AX,DX only doubles AX if MOV AX,DX directly precedes the guard.
-        if scale == b'\x03\xc2' and not window[:guard.start()].endswith(b'\x8b\xc2'):
+        # ADD AX,r doubles AX when the guard immediately follows MOV AX,r.
+        if (scale[0] == 3 and scale[1] != 0xc0 and
+                not window[:guard.start()].endswith(bytes((0x8b, scale[1])))):
             return None
         # The default branch must bypass the scale, XCHG and the indexed jump.
         skip = int.from_bytes(short or near, 'little', signed=True)

@@ -67,18 +67,20 @@ def _relocate(mz, load_seg, sites):
     return bytes(image)
 
 
-def load_mz_overlays(data, load_seg):
+def load_mz_overlays(data, load_seg, *, origin_seg=0):
     """Yield (relocated image, relocation sites) for page-aligned MZ overlays.
 
     Skip the resident module. Each following module starts at the next
     512-byte page, with no other trailers or gaps. Use the same relocation
     factor for each module and leave overlay placement to the caller.
+    origin_seg is the link-time paragraph of the overlay window when
+    relocation sites are relative to the entire program.
     """
     view = memoryview(data)
     at = (Analyzer(view).img_size + 511) & ~511
     while at < len(view):
         mz = Analyzer(view[at:])
-        sites = tuple(mz.relocation_sites())
+        sites = tuple(mz.relocation_sites(origin_seg=origin_seg))
         yield _relocate(mz, load_seg, sites), sites
         at += (mz.img_size + 511) & ~511
 
@@ -105,15 +107,12 @@ def link_overlay_stubs(image, start, count, *, bias_table, number_table):
         yield at, number, (off + bias) & 0xFFFF
 
 
-def link_mz_overlays(raw, base, image, overlay_seg, start, count, *,
-                     bias_table, number_table, on_overlay=None):
-    """Build a separate analysis image and stub roots for Microsoft LINK.
+def place_mz_overlays(raw, base, image, overlay_seg, *, origin_seg=0, on_overlay=None):
+    """Return a separate analysis image and (segment, size) for each overlay.
 
-    Keep the relocated resident image intact. Place overlays consecutively
-    from overlay_seg on paragraph boundaries, preserving their original
-    relocation factor. Call on_overlay(part, sites) for each relocated part
-    before replacing the INT 3Fh stubs with far jumps in the analysis copy.
-    Stub CS is the paragraph containing the first stub.
+    Keep the relocated resident image intact. Place page-aligned MZ parts
+    on paragraph boundaries, independently of their link-time origin.
+    Call on_overlay(part, sites) on each relocated part in file order.
     """
     offset = (overlay_seg - base) * 16
     if not 0 <= base <= overlay_seg <= 0xffff or offset < len(image):
@@ -121,7 +120,7 @@ def link_mz_overlays(raw, base, image, overlay_seg, start, count, *,
     body = bytearray(image)
     body.extend(bytes(offset - len(body)))
     segments = []
-    for part, sites in load_mz_overlays(raw, base):
+    for part, sites in load_mz_overlays(raw, base, origin_seg=origin_seg):
         seg = base + len(body) // 16
         if seg > 0xffff:
             raise ValueError('LINK overlay segment overflow')
@@ -130,6 +129,21 @@ def link_mz_overlays(raw, base, image, overlay_seg, start, count, *,
         segments.append((seg, len(part)))
         body.extend(part)
         body.extend(bytes(-len(body) % 16))
+    return body, segments
+
+
+def link_mz_overlays(raw, base, image, overlay_seg, start, count, *,
+                     bias_table, number_table, on_overlay=None, origin_seg=0):
+    """Build a separate analysis image and stub roots for Microsoft LINK.
+
+    Keep the relocated resident image intact. Place overlays consecutively
+    from overlay_seg on paragraph boundaries, preserving their original
+    relocation factor. Call on_overlay(part, sites) for each relocated part
+    before replacing the INT 3Fh stubs with far jumps in the analysis copy.
+    Stub CS is the paragraph containing the first stub.
+    """
+    body, segments = place_mz_overlays(raw, base, image, overlay_seg,
+                                       origin_seg=origin_seg, on_overlay=on_overlay)
     roots = []
     stubs = link_overlay_stubs(image, start, count, bias_table=bias_table, number_table=number_table)
     for at, number, ip in stubs:
@@ -328,16 +342,18 @@ class Analyzer:
         self.hdr_size = hdr_size
         self.img_size = img_size
 
-    def relocation_sites(self):
+    def relocation_sites(self, *, origin_seg=0):
         """Yield image-relative segment-word offsets in MZ relocation order."""
+        if not 0 <= origin_seg <= 0xffff:
+            raise ValueError('invalid MZ relocation origin')
         count, = struct.unpack_from('<H', self.data, 6)
         table, = struct.unpack_from('<H', self.data, 24)
         end = table + count * 4
         if count and (table < 0x1C or end > self.hdr_size):
             raise ValueError('MZ relocation table outside header')
         for off, seg in struct.iter_unpack('<HH', self.data[table:end]):
-            at = seg * 16 + off
-            if at + 2 > self.img_size - self.hdr_size:
+            at = (seg - origin_seg) * 16 + off
+            if not 0 <= at <= self.img_size - self.hdr_size - 2:
                 raise ValueError(f'MZ relocation outside image at {seg:04X}:{off:04X}')
             yield at
 

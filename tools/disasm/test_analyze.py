@@ -10,7 +10,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from analyze import Analyzer, link_overlay_stubs, load_com, load_mz, mz_far_pointers  # noqa: E402
 from analyze import load_mz_overlays, relocated_far_immediates, relocated_far_tables  # noqa: E402
-from analyze import link_mz_overlays, load_dos  # noqa: E402
+from analyze import link_mz_overlays, load_dos, place_mz_overlays  # noqa: E402
 from analyze import mz_pushed_far_pointers  # noqa: E402
 from analyze import relocated_far_calls, relocated_far_pointers  # noqa: E402
 
@@ -214,6 +214,35 @@ def test_mz_overlays():
             raise AssertionError('malformed overlay')
 
 
+def test_overlay_origin():
+    # Absolute relocation site in a shared overlay window. The stored
+    # segment still takes the resident relocation factor.
+    part = bytearray(mz_image())
+    struct.pack_into('<H', part, 6, 1)
+    struct.pack_into('<4H', part, 24, 28, 1, 14, 0x51)
+    struct.pack_into('<H', part, 62, 0xfff0)
+    raw = mz_image().ljust(512, bytes(1)) + part
+    image = bytes(30) + bytes((0x10, 0))
+    assert list(load_mz_overlays(raw, 0x20, origin_seg=0x50)) == [(image, (30,))]
+    body, segments = place_mz_overlays(raw, 0x20, b'abc', 0x90, origin_seg=0x50)
+    assert body == b'abc'.ljust(0x700, bytes(1)) + image
+    assert segments == [(0x90, 32)]
+    for origin in (-1, 0x10000):
+        try:
+            list(load_mz_overlays(raw, 0x20, origin_seg=origin))
+        except ValueError as exc:
+            assert 'relocation origin' in str(exc)
+        else:
+            raise AssertionError('invalid origin accepted')
+    for origin in (0, 0x4f, 0x52):
+        try:
+            list(load_mz_overlays(raw, 0x20, origin_seg=origin))
+        except ValueError as exc:
+            assert 'outside image' in str(exc)
+        else:
+            raise AssertionError('out-of-bounds relocation accepted')
+
+
 def test_link_overlay_stubs():
     # Two entries share a table index. The intervening one wraps its IP.
     image = (b'\x90\xcd\x3f\x01\0\x34\x12\xcd\x3f\0\0\xff\xff'
@@ -274,6 +303,7 @@ def main():
     test_pushed_far_pointers()
     test_load_mz()
     test_mz_overlays()
+    test_overlay_origin()
     test_link_overlay_stubs()
     # A 32-byte DOS header and 32-byte load module, matching the MZ size rules.
     analyzer = Analyzer(mz_image())

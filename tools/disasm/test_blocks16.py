@@ -242,6 +242,10 @@ class Blocks(unittest.TestCase):
         for add in ('03c0', '01c0'):
             self.assertEqual(count('3d 0900 77 20', scale=add), 10)
         self.assertEqual(count('8bc2 3d 0600 76 03 e9 2000', scale='03c2'), 7)
+        for reg in ('c1', 'c3', 'c5', 'c6', 'c7'):
+            self.assertEqual(count('8b' + reg + ' 83f8 05 77 20', scale='03' + reg), 6)
+            self.assertIsNone(count('8bc2 83f8 05 77 20', scale='03' + reg))
+        self.assertIsNone(count('8bc4 83f8 05 77 20', scale='03c4'))
         self.assertIsNone(count('8bc2 48 3d 0600 77 20', scale='03c2'))
         self.assertIsNone(count('8bc2 3d 0600 77 20', start=2, scale='03c2'))
         self.assertIsNone(count('3d 0600 77 07', scale='03c0'))
