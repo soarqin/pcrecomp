@@ -15,7 +15,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from le_parse import LEImage, code_pointers, relocated_immediates, relocated_stores, to_pe  # noqa: E402
+from le_parse import LEError, LEImage, code_pointers, relocated_immediates, relocated_stores, to_pe  # noqa: E402
 
 PAGE = 0x1000
 
@@ -73,6 +73,18 @@ def main():
         if not ok:
             print("FAIL", what)
             bad += 1
+
+    # A partial MZ page followed by two BW modules. Ignore decoy signatures.
+    loader = b"MZ" + struct.pack("<HH", 80, 1) + bytes(74)
+    bw = b"BW" + struct.pack("<HH", 8, 1) + b"MZLE" + bytes(510)
+    nested = LEImage.from_dos4g(loader + bw * 2 + build())
+    check("bound DOS/4G image", nested.build(0x400000) == le.build(0x400000))
+    for invalid in (loader + b"BW", loader + b"BW" + bytes(4), loader + bw[:-1]):
+        try:
+            LEImage.from_dos4g(invalid)
+        except LEError:
+            continue
+        check("reject bad BW module", False)
 
     img, lo, objs, relocs = le.build(0x400000)
     r32 = lambda va: struct.unpack_from("<I", img, va - lo)[0]

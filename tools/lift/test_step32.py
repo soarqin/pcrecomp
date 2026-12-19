@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "disasm"))
 
-from blocks32 import audit_switch_tables, discover, interrupt_stubs, watcom_frames
+from blocks32 import audit_switch_tables, discover, interrupt_stubs, watcom_frames, watcom_stack_checks
 from step32 import Step32
 
 
@@ -28,6 +28,15 @@ class Discovery(unittest.TestCase):
         self.assertEqual(list(watcom_frames(data, 0x1000, 0x101d)), [0x1000])
         with self.assertRaises(ValueError):
             list(watcom_frames(data, 0x1000, 0x1020))
+
+    def test_watcom_stack_checks(self):
+        data = bytes.fromhex("68 0a 00 00 00 e8 0a 00 00 00 68 10 00 00 00 e8 ec ff ff ff")
+        scan = lambda end, addr: list(watcom_stack_checks(data, 0x1000, end, addr))
+        self.assertEqual(scan(0x1014, 0x1014), [0x1000])
+        self.assertEqual(scan(0x1014, 0x1000), [0x100a])
+        self.assertEqual(scan(0x1013, 0x1000), [])
+        with self.assertRaises(ValueError):
+            scan(0x1015, 0x1000)
 
     def test_switch_table_audit(self):
         def audit(gap, **options):

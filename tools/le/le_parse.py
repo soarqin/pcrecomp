@@ -49,6 +49,32 @@ class LEError(Exception):
 
 
 class LEImage:
+    @classmethod
+    def from_dos4g(cls, data):
+        """Read an LE bound after an MZ loader and DOS/16M BW modules.
+
+        BW counts full pages plus a tail, while MZ includes the partial
+        page in its page count. LE offsets are relative to the nested MZ.
+        Do not scan the payload for signatures.
+        """
+        if data[:2] != b"MZ" or len(data) < 64:
+            raise LEError("missing DOS/4G loader")
+        tail, pages = struct.unpack_from("<HH", data, 2)
+        if not pages or tail >= 512:
+            raise LEError("invalid DOS/4G loader length")
+        pos = (pages - bool(tail)) * 512 + tail
+        while data[pos:pos + 2] == b"BW":
+            if pos + 6 > len(data):
+                raise LEError("truncated DOS/16M header")
+            tail, pages = struct.unpack_from("<HH", data, pos + 2)
+            size = pages * 512 + tail
+            if tail >= 512 or size < 6:
+                raise LEError("invalid DOS/16M module length")
+            pos += size
+        if pos + 64 > len(data) or data[pos:pos + 2] != b"MZ":
+            raise LEError("missing bound MZ executable")
+        return cls(data[pos:])
+
     def __init__(self, data):
         self.data = data
         if data[:2] != b"MZ":

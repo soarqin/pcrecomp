@@ -31,6 +31,24 @@ def watcom_frames(image, base, end):
         yield base + match.start()
 
 
+def watcom_stack_checks(image, base, end, checker):
+    """Yield PUSH imm32 / CALL rel32 prologues targeting a known stack checker.
+
+    Some Watcom builds omit the frame pointer and pass the frame size to
+    __CHK. Only scan the caller's code range. The helper can be outside it.
+    """
+    if not base <= end <= base + len(image):
+        raise ValueError("Invalid stack check search range")
+    # Look ahead so an accidental pattern in an operand cannot hide an entry.
+    pattern = re.compile(rb"(?=\x68....\xe8)", re.DOTALL)
+    for match in pattern.finditer(image, 0, end - base):
+        pos = match.start()
+        if pos + 10 <= end - base:
+            disp, = struct.unpack_from("<i", image, pos + 6)
+            if (base + pos + 10 + disp) & 0xffffffff == checker:
+                yield base + pos
+
+
 def audit_switch_tables(image, base, end, blocks, *, skip=(), table_starts=None, unaligned=False):
     """Require gaps in [base, end) to be zero fill or inline switch tables.
 
