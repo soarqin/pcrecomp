@@ -15,7 +15,10 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from le_parse import LEError, LEImage, code_pointers, relocated_immediates, relocated_stores, to_pe  # noqa: E402
+from le_parse import (  # noqa: E402
+    LEError, LEImage, code_pointers, relocated_callbacks, relocated_immediates,
+    relocated_stores, to_pe, watcom_destructors,
+)
 
 PAGE = 0x1000
 
@@ -120,6 +123,48 @@ def main():
         pass
     else:
         check("reject invalid immediate interval", False)
+
+    # Immediate arguments, a stored callback, an out-of-code target and
+    # a vtable address. Only the vtable slot has its own OFF32 fixup.
+    calls = bytes.fromhex("68 1f004000 b8 18004000 c7 01 1e004000 68 20004000")
+    calls += bytes(3) + struct.pack("<I", lo + 30) + bytes(4)
+    fixups = [{"at": lo + i, "target": struct.unpack_from("<I", calls, i)[0], "type": 7}
+              for i in (1, 6, 12, 17, 24)]
+    check("callback arguments and stores exclude slots and data",
+          relocated_callbacks(calls, lo, iter(fixups), lo, lo + 32) == [lo + 30, lo + 31])
+    check("callback source starts at instruction",
+          relocated_callbacks(calls, lo, fixups, lo + 1, lo + 32) == [lo + 30])
+
+    # One entry in the first list, two in the second, same tag. The
+    # last pair ends exactly at the code boundary. Repeat a callback.
+    end = lo + 36
+    records = bytearray(struct.pack("<10I", 0, 3, lo, end, 3, lo + 1, end, lo, end + 1, 0))
+    pairs = [{"at": lo + i, "target": struct.unpack_from("<I", records, i)[0], "type": 7}
+             for i in (8, 12, 20, 24, 28, 32)]
+    lists = [(lo + 4, 1), (lo + 16, 2)]
+    check("Watcom tag and lengths are independent",
+          watcom_destructors(records, lo, pairs, end, lists) == [lo, lo + 1])
+    for label, image, sites, tables in (
+            ("missing object fixup", records, pairs[:-1], lists),
+            ("relative callback", records, [dict(pairs[0], type=8)] + pairs[1:], lists),
+            ("bad tag", bytes(40), pairs, lists),
+            ("truncated list", records, pairs, [(lo + 16, 3)]),
+            ("negative offset", records, pairs, [(lo - 4, 1)]),
+            ("empty list", records, pairs, [(lo + 4, 0)])):
+        try:
+            watcom_destructors(image, lo, sites, end, tables)
+        except ValueError:
+            continue
+        check("reject " + label, False)
+    for i, value in ((8, end), (12, lo), (12, lo + len(records))):
+        copy = records[:]
+        struct.pack_into("<I", copy, i, value)
+        sites = [dict(r, target=value) if r["at"] == lo + i else r for r in pairs]
+        try:
+            watcom_destructors(copy, lo, sites, end, lists)
+        except ValueError:
+            continue
+        check("reject out-of-range destructor pair", False)
 
     pe = to_pe(img, lo, objs, relocs, le.entry(objs))
     e = struct.unpack_from("<I", pe, 0x3C)[0]

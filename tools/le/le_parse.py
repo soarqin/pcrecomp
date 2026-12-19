@@ -324,6 +324,45 @@ def relocated_stores(img, lo, relocs, start, end):
                 break
 
 
+def relocated_callbacks(img, lo, relocs, start, end):
+    """Candidate flat callbacks passed or stored by code in [start, end).
+
+    Require targets in the same code interval. A target that is itself
+    an OFF32 fixup points at a relocated pointer slot (often a vtable).
+    Leave other embedded data and program-specific exclusions to the caller.
+    """
+    relocs = list(relocs)
+    slots = {r["at"] for r in relocs if r["type"] == SRC_OFF32}
+    return sorted({target for scan in (relocated_immediates, relocated_stores)
+                   for _, target in scan(img, lo, relocs, start, end)
+                   if start <= target < end and target not in slots})
+
+
+def watcom_destructors(img, lo, relocs, end, tables):
+    """Read Watcom C++ tag-3 lists in flat code [lo, end).
+
+    Supply (linear table address, number of pairs) for each verified list.
+    The leading 3 is a tag, independent of the list length. Each pair has
+    two absolute LE fixups, a code callback followed by its object address.
+    Table locations and any code following a list remain caller decisions.
+    """
+    if not lo < end <= lo + len(img):
+        raise ValueError("Invalid destructor code interval")
+    slots = {r["at"]: r["target"] for r in relocs if r["type"] == SRC_OFF32}
+    callbacks = set()
+    for table, count in tables:
+        stop = table + 4 + 8 * count
+        if count < 1 or table < lo or stop > end or struct.unpack_from("<I", img, table - lo)[0] != 3:
+            raise ValueError(f"Invalid destructor list at {table:08x}")
+        for at in range(table + 4, stop, 8):
+            callback, obj = struct.unpack_from("<II", img, at - lo)
+            if (slots.get(at) != callback or slots.get(at + 4) != obj
+                    or not lo <= callback < end or not end <= obj < lo + len(img)):
+                raise ValueError(f"Invalid destructor pair at {at:08x}")
+            callbacks.add(callback)
+    return sorted(callbacks)
+
+
 def code_pointers(objs, relocs, img=None, lo=0):
     """32-bit offset fixups whose target is in an executable object.
 
