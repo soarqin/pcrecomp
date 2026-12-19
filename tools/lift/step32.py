@@ -83,12 +83,15 @@ class Step32(Lifter):
                 yield "RECOMP_FLAGS_OUT(); RECOMP_REGS_OUT(); recomp_int(3);"
                 yield "RECOMP_REGS_IN(); RECOMP_FLAGS_IN();"
                 self._flag_state = None
-            elif m == "aam":
+            elif m in ("aam", "aad"):
                 radix = i.bytes[-1]
-                if not radix:
+                if m == "aam" and not radix:
                     raise ValueError(f"AAM divide by zero at {i}")
                 yield "{ uint32_t _al = LO8(eax);"
-                yield f"  SET_LO16(eax, ((_al / {radix}u) << 8) | (_al % {radix}u));"
+                if m == "aam":
+                    yield f"  SET_LO16(eax, ((_al / {radix}u) << 8) | (_al % {radix}u));"
+                else:
+                    yield f"  SET_LO16(eax, (uint8_t)(_al + HI8(eax) * {radix}u));"
                 yield "  _flag_a = _flag_b = (uint32_t)LO8(eax) << 24;"
                 yield "  _flag_k = FK_NARROW(FK_TEST, 24); _cf = 0; }"
                 self._flag_state = None

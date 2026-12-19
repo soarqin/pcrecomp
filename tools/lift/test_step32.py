@@ -147,6 +147,12 @@ class Step(unittest.TestCase):
         with self.assertRaises(ValueError):
             emit("d4 00 c3")
 
+    def test_aad(self):
+        for radix in (0, 10, 255):
+            result = emit(f"d5 {radix:02x} c3")
+            self.assertIn(f"SET_LO16(eax, (uint8_t)(_al + HI8(eax) * {radix}u))", result)
+            self.assertIn("FK_NARROW(FK_TEST, 24)", result)
+
     def test_fpu_environment(self):
         self.assertIn("0u - (uint32_t)_fp_top", emit("d9 ee de d9 df e0 c3"))
         self.assertIn("0u - (uint32_t)_fp_top", emit("dd 38 c3"))
