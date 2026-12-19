@@ -48,7 +48,7 @@ class Discovery(unittest.TestCase):
         audit("8d4000 00100000 0c100000")
         audit("8d4000 00100000")
         audit("0000")
-        for pad in ("", "90", "8bc0", "8d4000"):
+        for pad in ("", "90", "8bc0", "8d4000", "00", "0000", "000000"):
             audit(pad + " 00100000", unaligned=True)
         with self.assertRaisesRegex(ValueError, "alignment"):
             audit("90 00100000")
@@ -71,6 +71,24 @@ class Discovery(unittest.TestCase):
             audit("123456 00100000", table_starts={0x1001: 0x1000})
         with self.assertRaisesRegex(ValueError, "Invalid audit range"):
             audit_switch_tables(bytes(4), 0x1000, 0x1005, {})
+
+    def test_zero_aligned_switch_tables(self):
+        def audit(padding, table):
+            code = b"\x90" * (3 - len(padding)) + b"\xc3"
+            data = code + padding + table
+            end = 0x1000 + len(data)
+            blocks = discover(data, 0x1000, end, (0x1000,))
+            audit_switch_tables(data, 0x1000, end, blocks)
+
+        target = (0x1000).to_bytes(4, "little")
+        for length in (1, 2, 3):
+            audit(bytes(length), target * 2)
+        with self.assertRaisesRegex(ValueError, "alignment"):
+            audit(b"\0\x90", target)
+        with self.assertRaisesRegex(ValueError, "Unclassified"):
+            audit(bytes(2), target[:-1])
+        with self.assertRaisesRegex(ValueError, "Missing switch target"):
+            audit(bytes(3), target + (0x1001).to_bytes(4, "little"))
 
     def test_interrupt_stubs(self):
         for stride in (3, 4):
