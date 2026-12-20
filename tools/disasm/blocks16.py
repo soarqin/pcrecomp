@@ -158,12 +158,15 @@ def ax_switch_count(data, base, inst):
 
 
 def _direct_bx_count(data, base, inst):
-    """Recognize bounded word indices scaled by SHL BX,1 before a BX jump."""
+    """Recognize bounded word indices doubled before a BX jump."""
     at = inst.offset - base * 16
     window = data[at - min(inst.address, 14):at]
+    # Borland also emits ADD BX,BX. Both direction encodings double
+    # the same index as SHL BX,1. Keep the bound and default checks.
+    scale = rb'(?:\xd1\xe3|[\x01\x03]\xdb)\Z'
     # AND BX,2**n-1 selects a dense table. A mask with holes would turn
     # unrelated words between the selected entries into code roots.
-    mask = re.search(rb'\x83\xe3([\x00-\x7f])\xd1\xe3\Z', window)
+    mask = re.search(rb'\x83\xe3([\x00-\x7f])' + scale, window)
     if mask:
         maximum = mask[1][0]
         return maximum + 1 if (maximum & (maximum + 1)) == 0 else None
@@ -171,16 +174,21 @@ def _direct_bx_count(data, base, inst):
     # Negative sign-extended bounds cannot index a segment of word entries.
     guard = re.search(rb'(?:\x83\xfb([\x00-\x7f])|\x81\xfb(.[\x00-\x7f]))'
                       rb'(?:\x77(.)|\x76\x03\xe9(..)|\x76\x06\x90{3}\xeb(.)\x90)'
-                      rb'\xd1\xe3\Z', window, re.DOTALL)
+                      + scale, window, re.DOTALL)
     if not guard:
         return None
     byte, word, short, near, padded = guard.groups()
     count = int.from_bytes(byte or word, 'little') + 1
-    # The padded branch is relative to its trailing NOP, before the shift.
+    # The padded branch is relative to its trailing NOP, before doubling BX.
     skip = int.from_bytes(short or near or padded, 'little', signed=True)
     default = inst.address - (3 if padded else 2) + skip
     table = inst.op1.disp & 0xffff
-    if not inst.address + inst.length <= default < 0x10000 or table <= default < table + 2 * count:
+    # The default can also be an earlier case. A backward destination
+    # must precede the entire guard.
+    guard_start = inst.address - len(guard[0])
+    if not (0 <= default < guard_start or inst.address + inst.length <= default < 0x10000):
+        return None
+    if table <= default < table + 2 * count:
         return None
     return count
 

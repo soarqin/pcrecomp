@@ -352,7 +352,11 @@ supplies the table location to `near_table`.
 `blocks16.bx_switch_targets(image, base, cs, inst)` combines guard
 recognition and a segment-bounded table read. Direct BX switches can use
 an unsigned guard after `CMP BX,imm8` or `CMP BX,imm16`, or a dense low-bit
-mask in `AND BX,imm8`. Each form ends in `SHL BX,1` before the jump.
+mask in `AND BX,imm8`. Each form doubles the word index with `SHL BX,1`
+or either encoding of `ADD BX,BX` immediately before the jump.
+For a comparison, the default branch can target code before the guard
+or after the indexed jump. Its destination must stay in the segment
+and outside the table.
 For known unguarded tables pass `default_count`. Other indirect transfers
 yield an empty tuple.
 Enqueue each target with `add(*target)`. If the table is immutable and

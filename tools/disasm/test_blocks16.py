@@ -222,6 +222,19 @@ class Blocks(unittest.TestCase):
         for guard in ('83fb01 7707 d1e3', '83fb01 7603 e90700 d1e3',
                       '83fb01 7606 909090 eb08 90 d1e3'):
             self.assertEqual(targets(guard), both)
+        for double in ('03db', '01db'):
+            self.assertEqual(targets('83fb01 7707 ' + double), both)
+            self.assertEqual(targets('83fb01 7603 e90700 ' + double), both)
+            self.assertEqual(targets('83fb01 7706 ' + double), ())
+            self.assertEqual(targets('83fbff 7707 ' + double), ())
+        self.assertEqual(targets('909090 83fb01 7603 e9f5ff 03db'), both)
+        self.assertEqual(targets('909090 83fb01 7603 e9f8ff 03db'), ())
+        self.assertEqual(targets('909090 83fb01 7603 e9f4ff 03db'), ())
+        # A backward JA may reach earlier code, but not an earlier table.
+        self.assertEqual(targets('90909090 83fb01 77f7 d1e3'), both)
+        self.assertEqual(targets('12001300 83fb01 77f7 01db', table=0), ())
+        for other in ('03d8', '03c3', '01da', '03d2', '02db', '13db'):
+            self.assertEqual(targets('83fb01 7707 ' + other), (), other)
         self.assertEqual(targets('83fb00 7707 d1e3'), both[:1])
         self.assertEqual(targets('83fb01 7707 d1e3', start=1), ())
         for guard in ('83fbff 7707 d1e3', '83fb80 7707 d1e3', '83f801 7707 d1e3',
@@ -250,6 +263,9 @@ class Blocks(unittest.TestCase):
         self.assertEqual(targets('81fb 0100 7606 909090 eb08 90 d1e3', 2), ((0x100, 16),) * 2)
         self.assertEqual(targets('83e3 03 d1e3', 4), ((0x100, 16),) * 4)
         self.assertEqual(targets('83e3 03 d1e3', 4, start=1), ())
+        self.assertEqual(targets('83e3 03 03db', 4), ((0x100, 16),) * 4)
+        self.assertEqual(targets('83e3 05 03db', 4), ())
+        self.assertEqual(targets('81fb 0100 7707 01db', 2), ((0x100, 16),) * 2)
         for bad in ('83e3 05 d1e3', '83e3 ff d1e3', '83e0 03 d1e3',
                     '81fb 0080 7707 d1e3', '81fb 0100 7706 d1e3'):
             self.assertEqual(targets(bad, 4), (), bad)
