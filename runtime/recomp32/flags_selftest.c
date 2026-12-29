@@ -85,6 +85,29 @@ recomp_func_t recomp_lookup_import(uint32_t va) { import_va = va; return bridge;
 int main(void) {
     static uint32_t stack[256];
     int fails = 0;
+    /* CF, PF, AF, ZF, SF, OF. Include narrow wrap, signed overflow,
+       sign-extended immediates, and a borrow with both operands equal. */
+    static const struct {
+        unsigned bits;
+        uint32_t a, b, carry, adc, sbb;
+    } cases[] = {
+        { 8, 0xff, 0, 1, 0x055, 0x080 },
+        { 8, 0x7f, 0, 1, 0x890, 0x004 },
+        { 8, 0x80, 0, 1, 0x084, 0x810 },
+        {16, 0, UINT32_MAX, 1, 0x055, 0x055 },
+        {16, 0x8000, 0x8000, 1, 0x801, 0x095 },
+        {16, 0x7fff, 1, 0, 0x894, 0x000 },
+        {32, UINT32_MAX, 0, 1, 0x055, 0x080 },
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        uint32_t a = cases[i].a, b = cases[i].b, c = cases[i].carry;
+        unsigned bits = cases[i].bits;
+        if ((recomp_flags_adc_width(a, b, c, bits) & 0x8d5) != cases[i].adc ||
+            (recomp_flags_sbb_width(a, b, c, bits) & 0x8d5) != cases[i].sbb) {
+            printf("FAIL carry case %u\n", i);
+            fails++;
+        }
+    }
     g_esp = (uint32_t)(uintptr_t)&stack[250];
 
     for (uint32_t i = 0; i < 4; i++) {        /* both ways, so a default cannot pass; then with a yield */

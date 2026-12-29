@@ -1491,7 +1491,7 @@ class Lifter:
                 cin = 'recomp_carry(_flag_k, _flag_a, _flag_b, _cf)' if self.precise_carry else '_cf'
                 lines.append(f"{{ uint32_t _aa = {a}, _ab = {b}, _ac = {cin}; {comment}")
                 lines.append(f"  {self._fmt_write(ops[0], '_aa + _ab + _ac')};")
-                lines.append(f"  _flag_a = recomp_flags_adc(_aa, _ab, _ac); _flag_b = 0;")
+                lines.append(f"  _flag_a = recomp_flags_adc_width(_aa, _ab, _ac, {ops[0].size * 8}); _flag_b = 0;")
                 lines.append(f"  _flag_k = FK_EFLAGS; _cf = _flag_a & 1u; }}")
                 self._flag_state = None
 
@@ -1530,7 +1530,7 @@ class Lifter:
                 # previous instruction's.
                 lines.append(f"{{ uint32_t _sa = {a}, _sb = {b}, _sc = {carry}; {comment}")
                 lines.append(f"  {self._fmt_write(ops[0], value)};")
-                lines.append(f"  _flag_a = recomp_flags_sbb(_sa, _sb, _sc); _flag_b = 0;")
+                lines.append(f"  _flag_a = recomp_flags_sbb_width(_sa, _sb, _sc, {ops[0].size * 8}); _flag_b = 0;")
                 lines.append(f"  _flag_k = FK_EFLAGS; _cf = _flag_a & 1u; }}")
                 self._flag_state = None
 

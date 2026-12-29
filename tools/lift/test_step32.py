@@ -20,6 +20,14 @@ def emit(code):
 
 
 class Step(unittest.TestCase):
+    def test_carry_destination_width(self):
+        for op, codes in (("adc", ("10 dc", "66 83 13 ff", "11 d8")),
+                          ("sbb", ("18 c0", "66 19 d8", "83 1b ff"))):
+            for bits, code in zip((8, 16, 32), codes):
+                x = op[0]
+                self.assertIn(f"recomp_flags_{op}_width(_{x}a, _{x}b, _{x}c, {bits})",
+                              emit(code + " c3"))
+
     def test_split_backedge(self):
         self.assertIn("return 0x1001u;", emit("90 90 75 fd c3"))
 

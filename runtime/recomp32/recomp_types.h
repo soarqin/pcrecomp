@@ -818,20 +818,39 @@ static inline uint32_t recomp_eflags(uint32_t kind, uint32_t a, uint32_t b,
  * back the finished word, which the caller stores as FK_EFLAGS -- the same
  * escape hatch POPFD uses.
  */
-static inline uint32_t recomp_flags_adc(uint32_t a, uint32_t b, uint32_t c) {
-    uint32_t r = a + b + c;
-    return recomp_flags_pack(r,
+/* The destination selects the width, including for sign-extended immediates.
+ * Mirror its sign at bit 31 for flags_pack without moving the parity byte. */
+static inline uint32_t recomp_flags_adc_width(uint32_t a, uint32_t b, uint32_t c,
+                                             unsigned bits) {
+    uint32_t mask = UINT32_MAX >> (32 - bits);
+    a &= mask;
+    b &= mask;
+    uint32_t r = (a + b + c) & mask;
+    return recomp_flags_pack(r | ((r >> (bits - 1)) << 31),
                              c ? (r <= a) : (r < a),
                              ((a ^ b ^ r) >> 4) & 1u,
-                             (~(a ^ b) & (a ^ r)) >> 31);
+                             (~(a ^ b) & (a ^ r)) >> (bits - 1));
+}
+
+static inline uint32_t recomp_flags_sbb_width(uint32_t a, uint32_t b, uint32_t c,
+                                             unsigned bits) {
+    uint32_t mask = UINT32_MAX >> (32 - bits);
+    a &= mask;
+    b &= mask;
+    uint32_t r = (a - b - c) & mask;
+    return recomp_flags_pack(r | ((r >> (bits - 1)) << 31),
+                             c ? (a <= b) : (a < b),
+                             ((a ^ b ^ r) >> 4) & 1u,
+                             ((a ^ b) & (a ^ r)) >> (bits - 1));
+}
+
+/* Keep previously generated code buildable. */
+static inline uint32_t recomp_flags_adc(uint32_t a, uint32_t b, uint32_t c) {
+    return recomp_flags_adc_width(a, b, c, 32);
 }
 
 static inline uint32_t recomp_flags_sbb(uint32_t a, uint32_t b, uint32_t c) {
-    uint32_t r = a - b - c;
-    return recomp_flags_pack(r,
-                             c ? (a <= b) : (a < b),
-                             ((a ^ b ^ r) >> 4) & 1u,
-                             ((a ^ b) & (a ^ r)) >> 31);
+    return recomp_flags_sbb_width(a, b, c, 32);
 }
 
 /*
