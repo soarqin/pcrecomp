@@ -58,6 +58,21 @@ class Discovery(unittest.TestCase):
         audit("8d4000 00100000 0c100000")
         audit("8d4000 00100000")
         audit("0000")
+        for nop in ("90", "8bc0", "8d4000"):
+            audit(nop, nop_gaps=True)
+        with self.assertRaisesRegex(ValueError, "alignment"):
+            audit("9090", nop_gaps=True)
+        vector = "00" * 15 + " 00100000"
+        audit(vector, align16=True)
+        audit("000000 00100000", align16=True)
+        with self.assertRaisesRegex(ValueError, "Missing switch target .*00001004"):
+            audit(vector)
+        with self.assertRaisesRegex(ValueError, "Missing switch target .*00001010"):
+            audit("00" * 15 + " 01100000", align16=True)
+        with self.assertRaisesRegex(ValueError, "Missing switch target .*00001004"):
+            audit("000000 01000000" + "00" * 8 + " 00100000", align16=True)
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            audit(vector, align16=True, unaligned=True)
         for pad in ("", "90", "8bc0", "8d4000", "00", "0000", "000000"):
             audit(pad + " 00100000", unaligned=True)
         with self.assertRaisesRegex(ValueError, "alignment"):

@@ -49,7 +49,8 @@ def watcom_stack_checks(image, base, end, checker):
                 yield base + pos
 
 
-def audit_switch_tables(image, base, end, blocks, *, skip=(), table_starts=None, unaligned=False):
+def audit_switch_tables(image, base, end, blocks, *, skip=(), table_starts=None,
+                        unaligned=False, align16=False, nop_gaps=False):
     """Require gaps in [base, end) to be zero fill or inline switch tables.
 
     Accept zero fill or Watcom NOPs before a dword-aligned table. With
@@ -58,9 +59,14 @@ def audit_switch_tables(image, base, end, blocks, *, skip=(), table_starts=None,
     with a known prefix, map the gap address to its first pointer in
     table_starts. Use skip for known non-table gap addresses. All addresses
     are linear, and every pointer must name a discovered block.
+    With align16, also recognize zero fill up to a 16-byte boundary.
+    nop_gaps allows a single Watcom alignment NOP with no following table.
     """
     if not base <= end <= base + len(image):
         raise ValueError("Invalid audit range")
+    if align16 and unaligned:
+        raise ValueError("Conflicting table alignments")
+    nops = (b"\x90", b"\x8b\xc0", b"\x8d\x40\0")
     covered = bytearray(end - base)
     for address, block in blocks.items():
         start = max(base, address)
@@ -78,8 +84,14 @@ def audit_switch_tables(image, base, end, blocks, *, skip=(), table_starts=None,
         else:
             # A vector ending at hi leaves at most three padding bytes at lo.
             table = lo + (hi - lo) % 4 if unaligned else ((address + 3) & ~3) - base
+            if nop_gaps and image[lo:hi] in nops:
+                continue
+            if align16:
+                aligned = ((address + 15) & ~15) - base
+                if aligned < hi and not any(image[lo:aligned]):
+                    table = aligned
             padding = image[lo:table]
-            if any(padding) and padding not in (b"\x90", b"\x8b\xc0", b"\x8d\x40\0"):
+            if any(padding) and padding not in nops:
                 raise ValueError(f"Unexpected table alignment at {address:08x}")
         if not lo <= table < hi or (hi - table) % 4:
             raise ValueError(f"Unclassified gap at {address:08x}")
