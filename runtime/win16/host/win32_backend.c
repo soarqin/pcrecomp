@@ -80,7 +80,10 @@ static uint16_t put_hdc(HDC h) {
     handle_table_full("DC");
     return 0;
 }
-static void free_hdc(uint16_t g) { if (g && g < MAXH) g_hdc[g] = NULL; }
+static HWND g_dc_owner[MAXH];
+static void free_hdc(uint16_t g) {
+    if (g && g < MAXH) { g_hdc[g] = NULL; g_dc_owner[g] = NULL; }
+}
 static HDC get_hdc(uint16_t g) { return (g && g < MAXH) ? g_hdc[g] : NULL; }
 
 /* Any GDI call can be aimed at a WinG surface as easily as at a real DC. */
@@ -104,11 +107,17 @@ static int g_ngdi = 1;
  * colour, (HBRUSH)(COLOR_xxx + 1), in place of a brush, and handles 1..31
  * collided with those -- CivNet's grey dialogs filled with whatever object
  * held handle 16. */
+#include "guest_palette.h"
 #define GDI_BASE 0x100
 static uint16_t put_hgdi(HGDIOBJ h) {
     if (!h) return 0;
     for (int i = 1; i < g_ngdi; i++) if (g_gdi[i] == h) return (uint16_t)(i + GDI_BASE);
-    for (int i = 1; i < g_ngdi; i++) if (!g_gdi[i]) { g_gdi[i] = h; return (uint16_t)(i + GDI_BASE); }
+    for (int i = 1; i < g_ngdi; i++) {
+        if (g_gdi[i] || guest_palette_handle(i + GDI_BASE)) continue;
+        g_gdi[i] = h;
+        return (uint16_t)(i + GDI_BASE);
+    }
+    while (guest_palette_handle(g_ngdi + GDI_BASE)) g_ngdi++;
     if (g_ngdi >= MAXGDI) { handle_table_full("GDI object"); return 0; }
     g_gdi[g_ngdi] = h; return (uint16_t)(g_ngdi++ + GDI_BASE);
 }
@@ -658,7 +667,7 @@ void USER_CREATEWINDOW(CPU *cpu) {
     if (tseg) b_asciiz(cpu, tseg, toff, title, sizeof title);
 
     GuestClass *c = cname[0] ? cls_find(cname) : NULL;
-    if (!c && recomp_game.real_windows) c = native_class(cname);
+    if (!c && recomp_game.real_windows && !recomp_game.custom_controls) c = native_class(cname);
     const char *hostcls = c ? c->name : (g_ncls ? g_cls[0].name : fallback_class());
 
     /* CW_USEDEFAULT is 0x8000 in Win16 and a different value in Win32. */
@@ -921,6 +930,12 @@ void GDI_SELECTOBJECT(CPU *cpu) {              /* (hdc@2, hgdiobj@0) -> previous
 void GDI_DELETEOBJECT(CPU *cpu) {              /* (hgdiobj@0) */
     extern int wing_delete_bmp(CPU *, uint16_t);
     uint16_t g = b_a16(cpu, 0);
+    extern int win16_delete_palette(uint16_t);
+    if (guest_palette_handle(g)) {
+        cpu->ax = (uint16_t)win16_delete_palette(g);
+        b_ret(cpu, 2);
+        return;
+    }
     if (wing_delete_bmp(cpu, g)) { cpu->ax = 1; b_ret(cpu, 2); return; }
     HGDIOBJ o = get_hgdi(g);
     if (o && g >= GDI_BASE && !g_gdi_stock[g - GDI_BASE]) { DeleteObject(o); g_gdi[g - GDI_BASE] = NULL; }
@@ -1760,6 +1775,8 @@ void USER_GETDC(CPU *cpu) {
     HDC dc = GetDC(h);
     recomp_scr_dc(h, dc);
     cpu->ax = dc ? put_hdc(dc) : 0;
+    if (cpu->ax) g_dc_owner[cpu->ax] = h;
+    else if (dc) ReleaseDC(h, dc);
     b_ret(cpu, 2);
 }
 
@@ -2263,15 +2280,6 @@ void USER_ENDPAINT(CPU *cpu) {
     b_ret(cpu, 6);
 }
 
-void USER_RELEASEDC(CPU *cpu) {
-    uint16_t gdc = b_a16(cpu, 0);   /* HWND@2, HDC@0 */
-    HWND h = get_hwnd(b_a16(cpu, 2));
-    HDC dc = get_hdc(gdc);
-    if (h && dc) ReleaseDC(h, dc);
-    free_hdc(gdc);
-    cpu->ax = 1; b_ret(cpu, 4);
-}
-
 /* ===== USER: message loop ===== */
 
 /* Win16 MSG: hwnd@0(2) message@2(2) wParam@4(2) lParam@6(4) time@10(4) pt@14(4) */
@@ -2732,6 +2740,12 @@ void USER_SETRECT(CPU *cpu) {               /* (lpRect@8/10, l@6, t@4, r@2, b@0)
     if (rs) b_rect_write(cpu, rs, ro, &r);
     b_ret(cpu, 12);
 }
+
+#include "win16_user_ops.h"
+
+void USER_RELEASEDC(CPU *cpu)    { win16_release_dc(cpu); }
+void USER_UNIONRECT(CPU *cpu)    { win16_union_rect(cpu); }
+void USER_SCROLLWINDOW(CPU *cpu) { win16_scroll_window(cpu); }
 
 void USER_SUBTRACTRECT(CPU *cpu) {          /* (lprcDst@8/10, lprcSrc1@4/6, lprcSrc2@0/2) */
     RECT a, b, d;

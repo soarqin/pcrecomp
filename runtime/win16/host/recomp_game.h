@@ -112,6 +112,10 @@ typedef struct {
      * game paced by polling the clock (Johnny Castaway's scene scheduler) needs
      * the real one, or it runs in fast-forward. */
     int real_clock;
+
+    /* A port registering its own derived controls may need to bypass the
+     * automatic native Edit, Static and ScrollBar classes. */
+    int custom_controls;
 } RecompGame;
 
 struct CPU;

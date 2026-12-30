@@ -656,10 +656,18 @@ uint32_t recomp_guest_color(uint32_t c) {
     return c;
 }
 
-#define MAXPAL 16
-typedef struct { uint16_t h; uint8_t rgbq[256 * 4]; } GuestPalette;
-static GuestPalette g_pals[MAXPAL];
-static int g_npal;
+#include "guest_palette.h"
+static GuestPalette g_pals[GUEST_PAL_COUNT];
+
+int win16_delete_palette(uint16_t h) {
+    return guest_palette_free(g_pals, h);
+}
+
+void GDI_GETNEARESTPALETTEINDEX(CPU *cpu) {
+    GuestPalette *p = guest_palette_find(g_pals, a16(cpu, 4));
+    cpu->ax = guest_palette_nearest(p, a32(cpu, 0));
+    ret(cpu, 6);
+}
 
 /* A modern desktop is not palettised and Win32's own GetSystemPaletteEntries
  * returns nothing, so synthesise the classic 256-colour layout: 10 system
@@ -743,19 +751,17 @@ void GDI_GETSYSTEMPALETTEUSE(CPU *cpu) {     /* (hdc@0) -> SYSPAL_STATIC */
 void GDI_CREATEPALETTE(CPU *cpu) {           /* (lpLogPalette@0/2) */
     uint16_t off = a16(cpu, 0), seg = a16(cpu, 2);
     uint16_t handle = 0;
-    if (seg && g_npal < MAXPAL) {
-        unsigned n = mem_read16(cpu, seg, (uint16_t)(off + 2));
-        if (n > 256) n = 256;
-        GuestPalette *p = &g_pals[g_npal];
-        memset(p->rgbq, 0, sizeof p->rgbq);
+    unsigned n = seg ? mem_read16(cpu, seg, (uint16_t)(off + 2)) : 0;
+    if (n > 256) n = 256;
+    GuestPalette *p = guest_palette_new(g_pals, n);
+    if (p) {
         for (unsigned c = 0; c < n; c++) {
             uint16_t e = (uint16_t)(off + 4 + c * 4);
             p->rgbq[c * 4 + 2] = mem_read8(cpu, seg, e);                   /* R */
             p->rgbq[c * 4 + 1] = mem_read8(cpu, seg, (uint16_t)(e + 1));   /* G */
             p->rgbq[c * 4 + 0] = mem_read8(cpu, seg, (uint16_t)(e + 2));   /* B */
         }
-        handle = (uint16_t)(0x0E00 + (++g_npal));
-        p->h = handle;
+        handle = p->h;
         if (getenv("RECOMP_LOG_PAL")) {     /* what the guest asked for, flags included */
             unsigned flags[4] = { 0 };
             for (unsigned c = 0; c < n; c++) {
@@ -781,7 +787,7 @@ void GDI_CREATEPALETTE(CPU *cpu) {           /* (lpLogPalette@0/2) */
 
 void USER_SELECTPALETTE(CPU *cpu) {          /* (hdc@4, hpal@2, bForceBkgd@0) */
     uint16_t h = a16(cpu, 2);
-    for (int i = 0; i < g_npal; i++)
+    for (int i = 0; h && i < GUEST_PAL_COUNT; i++)
         if (g_pals[i].h == h) {
             /* Surfaces snapshot the palette when they are created, so a later
                palette swap leaves every existing surface holding a stale colour
@@ -814,12 +820,11 @@ void USER_REALIZEPALETTE(CPU *cpu) {         /* (hdc@0) */
 static void pal_entries(CPU *cpu, int set) {
     uint16_t poff = a16(cpu, 0), pseg = a16(cpu, 2), n = a16(cpu, 4), start = a16(cpu, 6);
     uint16_t h = a16(cpu, 8);
-    GuestPalette *p = NULL;
-    for (int i = 0; i < g_npal; i++) if (g_pals[i].h == h) p = &g_pals[i];
+    GuestPalette *p = guest_palette_find(g_pals, h);
     uint16_t done = 0;
     if (p) {
         int active = g_have_pal && !memcmp(g_active_pal, p->rgbq, sizeof g_active_pal);
-        for (; done < n && start + done < 256; done++) {
+        for (; done < n && start + done < p->count; done++) {
             uint8_t *q = &p->rgbq[(start + done) * 4];
             uint16_t o = (uint16_t)(poff + done * 4);
             if (set) {
